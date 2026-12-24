@@ -1953,7 +1953,7 @@
     const raw = clock.getDelta(), dt = Math.min(raw, 0.1), t = clock.elapsedTime;
 
     // movement
-    let mx = jv.x, my = jv.y;
+    let mx = jv.x + window.jcMove.x, my = jv.y + window.jcMove.y;
     if (keys.KeyW || keys.ArrowUp) my += 1; if (keys.KeyS || keys.ArrowDown) my -= 1;
     if (keys.KeyD || keys.ArrowRight) mx += 1; if (keys.KeyA || keys.ArrowLeft) mx -= 1;
     const mag = Math.min(1, Math.hypot(mx, my));
@@ -2146,7 +2146,7 @@
   // =====================================================================
   //  JOY-CON (desktop Chrome/Edge, WebHID): one controller swings the axe, another one turns the camera
   // =====================================================================
-  window.jcActive = false; window.jcPose = false; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
+  window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
   function createJoy(role, label, topPx) {
     const isAxe = role === 'axe', MATKEY = 'tree3d-jcmat-' + role;
     const jb = document.createElement('div'); jb.textContent = label;
@@ -2174,7 +2174,6 @@
     }
     let jlastA = [0, 1, 0], jlp = null, jsw = null, jease = 0;
     const jtq = new THREE.Quaternion();
-    let prevBtn = 0;
     if (isAxe) window.jcRecenterAxe = () => { if (!active) { toast('Connect the axe Joy-Con first'); return; } jrecenter = true; jease = 0; toast('Axe recentered'); };
     function startCal() {                                                              // guided: tip the controller forward, then lean it right
       jcal = { rec: [], t0: performance.now(), I: [0, 0, 0], I1: null, I2: null, peak: [0, 0, 0], pm: 0, phase: -1 }; setActive(false); jq.identity();
@@ -2237,12 +2236,29 @@
       yaw += dYaw; pitch = Math.max(-1.45, Math.min(1.45, pitch + dPitch));
       netSend({ look: [Math.round(dYaw * 1e4) / 1e4, Math.round(dPitch * 1e4) / 1e4] });    // the phone turns by the same amount
     }
+    let mN = 0, mCx = 0, mCy = 0, mSent = '', mAt = 0;
+    function moveStick(e) {                                                              // left stick: offset 5, centred on the first 30 readings
+      const d0 = e.data.getUint8(5), d1 = e.data.getUint8(6), d2 = e.data.getUint8(7);
+      const x = d0 | ((d1 & 0x0f) << 8), y = (d1 >> 4) | (d2 << 4);
+      if (mN < 30) { mCx += x; mCy += y; mN++; if (mN === 30) { mCx /= 30; mCy /= 30; if (role === 'move') { setActive(true); jb.textContent = '🎮 Move: stick to walk'; toast('Move Joy-Con ready 🚶'); } } return; }
+      let nx = (x - mCx) / 1400, ny = (y - mCy) / 1400; const m = Math.hypot(nx, ny), k = m < 0.14 ? 0 : Math.min(1, (m - 0.14) / 0.86) / m;
+      nx = Math.round(nx * k * 50) / 50; ny = Math.round(ny * k * 50) / 50; window.jcMove.x = nx; window.jcMove.y = ny;
+      const key = nx + ',' + ny, now = performance.now(); if (key !== mSent || now - mAt > 200) { mSent = key; mAt = now; netSend({ mv: [nx, ny], n: ++netSeq }); }
+    }
     function onJoy(e) {
       if (e.reportId !== 0x30) return;
-      const btn = e.data.getUint8(2), pressed = btn & ~prevBtn; prevBtn = btn;             // right Joy-Con buttons: X = 0x02, B = 0x04, ZR = 0x80
-      if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
-      if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }                                                  // X = open / close the backpack
-      if (pressed & 0x80) { if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
+      const isLeft = jdev && jdev.productId === 0x2006;
+      const btn = e.data.getUint8(isLeft ? 4 : 2), pressed = btn & ~((jdev && jdev.prevBtn) || 0); if (jdev) jdev.prevBtn = btn;
+      if (isLeft) { if (pressed & 0x40) stepSlot(-1); }                                  // left Joy-Con: L = previous hotbar slot
+      else {                                                                             // right Joy-Con: A = 0x08, B = 0x04, X = 0x02, R = 0x40, ZR = 0x80
+        if (pressed & 0x08) { jumpLatch = true; netSend({ b: 'jump' }); }
+        if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
+        if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
+        if (pressed & 0x40) stepSlot(1);
+        if (pressed & 0x80) { if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
+      }
+      if (isLeft && role !== 'cam') moveStick(e);                                        // left stick walks, whether or not this Joy-Con also swings the axe
+      if (role === 'move') { if (!isLeft) jb.textContent = '🎮 Pick the LEFT Joy-Con'; return; }
       if (!isAxe) { camStick(e); return; }
       let peak = 0, accPeak = 0, lookYaw = 0, lookPitch = 0;
       for (let k = 0; k < 3; k++) {                                                    // each report holds 3 motion samples, 5 ms apart
@@ -2289,7 +2305,7 @@
     let confirmRecal = false;
     jb.addEventListener('pointerdown', async e => {
       e.preventDefault(); e.stopPropagation(); audioInit();
-      if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
+      if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
       if (jdev && active) {
         if (confirmRecal) { confirmRecal = false; startCal(); return; }
         if (isAxe) { jrecenter = true; toast('Axe Joy-Con recentered  (tap twice quickly to redo its calibration)'); } else toast('Tap again quickly to redo the camera Joy-Con calibration');
@@ -2299,17 +2315,18 @@
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
         jdev = ds[0]; if (isAxe) window.jcPose = true; if (!jdev.opened) await jdev.open();
-        jdev.addEventListener('inputreport', onJoy); sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jbacc = [0, 0, 0]; jb.textContent = isAxe ? '🎮 Hold still...' : '🎮 Leave the stick alone...';
+        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jbacc = [0, 0, 0]; jb.textContent = isAxe ? '🎮 Hold still...' : '🎮 Leave the stick alone...';
         await jsend(0x03, [0x30]); await jwait(120); await jsend(0x40, [0x01]); await jwait(120); await jsend(0x03, [0x30]);
       } catch (err) { if (isAxe) window.jcPose = false; jdev = null; jb.textContent = label; toast(label + ': ' + err.message); }
     });
-    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; jb.textContent = label; toast('Joy-Con disconnected'); } });
+    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; netSend({ mv: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
   }
-  if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con', 200); createJoy('cam', '🎮 Camera Joy-Con (stick)', 238); }
+  if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con', 200); createJoy('cam', '🎮 Camera Joy-Con (stick)', 238); createJoy('move', '🎮 Move Joy-Con (left)', 276); }
 
   // =====================================================================
   //  PHONE LINK: the computer with the Joy-Cons sends only the axe angle, button presses and camera stick turning to a phone (WebRTC through PeerJS)
   // =====================================================================
+  function stepSlot(d) { selectSlot(((selected + d) % 9 + 9) % 9); netSend({ s: d }); }
   let netConn = null, netSeq = 0, netLastQ = '', netLastT = 0;
   function netSend(m) { if (netConn && netConn.open) netConn.send(m); }
   function netAxe(q) {                                                                 // skip repeats, but refresh a few times a second
@@ -2345,7 +2362,7 @@
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
   async function netJoin(b) {                                                          // on the phone: type the code, then the axe follows the computer's Joy-Con
-    const off = () => { window.jcActive = false; };
+    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; };
     if (netPeer) { netDrop(b, '📱 Receive from computer', 'Phone link off'); off(); return; }
     const code = (window.prompt('Code shown on the computer') || '').trim().toUpperCase(); if (!code) return;
     b.textContent = '📱 Connecting...';
@@ -2354,12 +2371,15 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0;   // unordered, so a late packet never holds up newer ones
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0;   // unordered, so a late packet never holds up newer ones
       c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
         else if (m.look) { yaw += m.look[0]; pitch = Math.max(-1.45, Math.min(1.45, pitch + m.look[1])); }
-        else if (m.off) off();
+        else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
+        else if (m.s) selectSlot(((selected + m.s) % 9 + 9) % 9);
+        else if (m.off) window.jcActive = false;
+        else if (m.b === 'jump') jumpLatch = true;
         else if (m.b === 'act') actLatch = true;
         else if (m.b === 'atk') atkLatch = true;
         else if (m.b === 'bp') toggleBP();
@@ -2367,8 +2387,8 @@
       c.on('close', () => fail('The computer disconnected'));
     });
   }
-  if ('hid' in navigator) netButton('📡 Send to phone', 276, netHost);
-  if ('ontouchstart' in window || !('hid' in navigator)) netButton('📱 Receive from computer', 'hid' in navigator ? 314 : 200, netJoin);
+  if ('hid' in navigator) netButton('📡 Send to phone', 314, netHost);
+  if ('ontouchstart' in window || !('hid' in navigator)) netButton('📱 Receive from computer', 'hid' in navigator ? 352 : 200, netJoin);
 
   // =====================================================================
   //  AUTOSAVE — your progress is stored on this device and restored when you come back
