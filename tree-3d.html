@@ -1257,22 +1257,44 @@
   // ---- the fallen tree: chop the trunk for logs, chop the branches for leaves (fire starter) ----
   let woodLeft = 6, crownLeft = 1, leafTotal = 1, woodNeed = 4, crownNeed = 4, woodHits = 0, crownHits = 0;
   const FALL_TRUNK = { reach: 0.62 };
-  function rayFallen(maxD) {
+  // the first branch or leaf in front of you, wherever the tree is: standing or lying on the ground
+  const _io = new THREE.Vector3(), _id = new THREE.Vector3(), _ip = new THREE.Vector3(), _iv = new THREE.Vector3(), _im = new THREE.Matrix4();
+  function rayCrown(maxD) {
+    camera.updateMatrixWorld(); treeGroup.updateMatrixWorld(true); _im.copy(treeGroup.matrixWorld).invert();
+    _io.copy(camera.position).applyMatrix4(_im); camera.getWorldDirection(_id).transformDirection(_im);
+    let best = maxD, hit = null;
+    for (let d = 0.3; d < best && !hit; d += 0.1) {
+      _ip.copy(_io).addScaledVector(_id, d);
+      for (let i = 1; i < segs.length; i++) {
+        const sg = segs[i]; _iv.copy(_ip).sub(sg.a); const along = Math.min(sg.len, Math.max(0, _iv.dot(sg.d))), rad = sg.rad + 0.1;
+        if (_iv.addScaledVector(sg.d, -along).lengthSq() < rad * rad) { best = d; hit = 'branch'; break; }
+      }
+    }
+    const m = leaves.instanceMatrix.array;
+    for (let i = 0; i < leaves.count; i++) {
+      _iv.set(m[i * 16 + 12], m[i * 16 + 13], m[i * 16 + 14]).sub(_io); const d = _iv.dot(_id);
+      if (d > 0.3 && d < best && _iv.lengthSq() - d * d < 0.05) { best = d; hit = 'leaf'; }      // within about 22 cm of where you aim
+    }
+    if (!hit) return null;
+    _ip.copy(camera.position).addScaledVector(camera.getWorldDirection(_id), best); return { kind: 'crown', part: hit, d: best, x: _ip.x, y: _ip.y, z: _ip.z };
+  }
+  let crownSeen = null, crownAt = -1e9;
+  function lookCrown(maxD) {                                                       // for the crosshair, which asks every frame: a look every 150 ms is plenty
+    const now = performance.now(); if (now - crownAt > 150) { crownAt = now; crownSeen = rayCrown(maxD); } return crownSeen;
+  }
+  function rayFallen(maxD, aiming) {
     if (treeState !== 'gone' || fallenGone || vanishU >= 0) return null;
     camera.updateMatrixWorld(); const o = camera.position, dr = new THREE.Vector3(); camera.getWorldDirection(dr);
-    const p = new THREE.Vector3();
+    const p = new THREE.Vector3(), crown = crownLeft > 0.04 ? (aiming ? lookCrown : rayCrown)(maxD) : null;             // the whole crown, right up to the top of the tree
     for (let d = 0.3; d <= maxD; d += 0.12) {
+      if (crown && crown.d < d - 0.3) return crown;                                              // branches right on the trunk don't get in its way
       p.copy(o).addScaledVector(dr, d);
       if (woodLeft > 0) {                                                          // the trunk lies along the fall direction, starting just past the stump
         const along = p.x * fallDir.x + p.z * fallDir.z, perp = Math.hypot(p.x - fallDir.x * along, p.z - fallDir.z * along);
         if (along > 0.4 && along < 3.9 && perp < FALL_TRUNK.reach && p.y < 1.35 && p.y > -0.1) return { kind: 'trunk', x: p.x, y: p.y, z: p.z };
       }
-      if (crownLeft > 0.04) {                                                      // the crown: a fat sphere of branches and leaves
-        const cx = fallDir.x * 4.7, cz = fallDir.z * 4.7;
-        if (Math.hypot(p.x - cx, p.z - cz, (p.y - 0.9) * 1.4) < 2.4 && p.y < 2.6) return { kind: 'crown', x: p.x, y: p.y, z: p.z };
-      }
     }
-    return null;
+    return crown;
   }
   function hitFallen() {
     const h = rayFallen(3.4); if (!h) return false;
@@ -1285,7 +1307,7 @@
         if (last) { trunk.visible = false; spawnChips(h.x, h.y, h.z, 30, 'wood', 4.5); sfx('thud'); toast('The trunk splits apart 🪵'); checkFallenDone(); }
       }
     } else {
-      sfx('swing'); spawnChips(h.x, h.y, h.z, 12, 'leaf', 2.6);
+      sfx('chop'); spawnChips(h.x, h.y, h.z, 12, 'leaf', 2.6);
       crownHits++; crownLeft = Math.max(0, 1 - crownHits / crownNeed); leaves.count = Math.floor(leafTotal * crownLeft);
       const last = crownLeft <= 0, a = Math.random() * 6.28, r = 0.4 + Math.random() * 0.9; addLeafPile(h.x + Math.cos(a) * r, h.z + Math.sin(a) * r, last ? 5 : 2);
       if (last) { spawnChips(h.x, h.y, h.z, 30, 'leaf', 4.5); toast('The branches fall apart 🍃'); checkFallenDone(); }
@@ -1919,12 +1941,12 @@
   const ease = x => x * x * (3 - 2 * x);
   function doHit() {
     if (treeState === 'gone') { if (!hitFallen()) hitGrass(); return; }
-    const h = rayTree(3.4);
+    const h = rayTree(3.4) || (treeState === 'alive' ? rayCrown(3.4) : null);      // thin branches and leaves count too, just less than the trunk
     if (!h) { hitGrass(); return; }          // the swing sound already played when the axe started moving
     sfx('chop');
-    treeHp -= h.trunk ? 14 : 7; hpShow = 2.5;
+    treeHp -= h.trunk ? 14 : h.part ? 4 : 7; hpShow = 2.5;
     if (Math.random() < 0.3 && apples.length < 10) { const a = Math.random() * 6.28, r = 1.4 + Math.random() * 2.4; spawnApple(Math.cos(a) * r, Math.sin(a) * r); toast('An apple fell from the tree 🍎'); }
-    spawnChips(h.x, h.y, h.z, 14, 'wood', 3.2);
+    spawnChips(h.x, h.y, h.z, 14, h.part === 'leaf' ? 'leaf' : 'wood', 3.2);
     if (h.y > 1) spawnChips(h.x, h.y + 0.5, h.z, 3, 'leaf', 1.2);
     _dr.set(h.x, 0, h.z).normalize(); wobAx.set(_dr.z, 0, -_dr.x); wob = h.trunk ? 0.03 : 0.02; wobT = 0; shake = Math.max(shake, 0.05);
     if (treeHp <= 0) { treeHp = 0; startFall(); }
@@ -2019,8 +2041,8 @@
 
     // crosshair + tree health bar
     let aim = null;
-    if (axeOut && treeState === 'alive' && camera.position.x * camera.position.x + camera.position.z * camera.position.z < 200) aim = rayTree(3.4);
-    else if (axeOut && treeState === 'gone') aim = rayFallen(3.4);
+    if (axeOut && treeState === 'alive' && camera.position.x * camera.position.x + camera.position.z * camera.position.z < 200) aim = rayTree(3.4) || lookCrown(3.4);
+    else if (axeOut && treeState === 'gone') aim = rayFallen(3.4, true);
     crossEl.classList.toggle('hot', !!aim);
     hpShow -= dt;
     const showHp = treeState === 'alive' && (aim || hpShow > 0) && treeHp < TREE_HP;
