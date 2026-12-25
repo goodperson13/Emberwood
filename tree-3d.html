@@ -91,6 +91,10 @@
 
   #fullAsk { position: fixed; inset: 0; z-index: 70; display: none; align-items: center; justify-content: center; text-align: center; background: rgba(0,0,0,.35); color: #fff; font: 700 20px system-ui; text-shadow: 0 1px 4px #000; touch-action: none; cursor: pointer; }
   #fullX { position: fixed; right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); width: 40px; height: 40px; border-radius: 50%; background: rgba(12,18,14,.4); color: rgba(255,255,255,.7); font-size: 16px; display: none; align-items: center; justify-content: center; touch-action: none; z-index: 30; cursor: pointer; }
+  #ctrlNote { position: fixed; left: 50%; bottom: 36px; text-shadow: 0 1px 6px #000; transform: translateX(-50%); width: max-content; max-width: 84vw; text-align: center; color: #fff; font: 700 22px system-ui; line-height: 1.5; display: none; pointer-events: none; }
+  #ctrlNote small { display: block; font-weight: 400; font-size: 14px; opacity: .7; }
+  body.ctrl #ctrlNote { display: block; }        /* a computer linked to a phone is only the controller: no game on its screen */
+  body.ctrl #joy, body.ctrl #jump, body.ctrl #atk, body.ctrl #act, body.ctrl #panel, body.ctrl #hotbar, body.ctrl #clock, body.ctrl #hunger, body.ctrl #invBtn, body.ctrl #cheatRow, body.ctrl #cross, body.ctrl #hp, body.ctrl #regrow, body.ctrl #itemName, body.ctrl #hint { display: none !important; }
   body.clean #fullX { display: flex; }           /* linked phone in fullscreen: the Joy-Cons do everything, so the touch controls make way for the view */
   body.clean #joy, body.clean #jump, body.clean #atk, body.clean #act, body.clean #panel, body.clean #mute, body.clean #invBtn, body.clean #cheatRow, body.clean #linkBtns, body.clean #hint { display: none; }
 
@@ -143,7 +147,7 @@
 </div>
 <div id="regrow">🌱 Regrow tree</div>
 <div id="itemName"></div><div id="invBtn">🎒</div><div id="bp"><div id="bpCard"><h2><span>🎒 Blueprints</span><span id="bpX">✕</span></h2><p class="sub">Craft things from what you collect. Crafted items go to hotbar slot 5 — select it and press ACTION to place.</p><div id="bpList"></div><div id="newGame" style="margin-top:14px;padding:10px;text-align:center;border-radius:10px;background:rgba(255,255,255,.08);color:#ffb4a8;font-size:13px">🗑 New game (erases your save)</div></div></div><div id="toast"></div><div id="clock"></div><div id="cheatRow"><div id="cheat">Cheat</div></div>
-<div id="linkBtns"></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
+<div id="linkBtns"></div><div id="ctrlNote">📱 You're playing on your phone<small>This computer only sends your Joy-Cons. Its own game is paused.</small></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
 <div id="mute">🔇</div>
 <div id="hint">Joystick: walk · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
 
@@ -1557,6 +1561,7 @@
     }).join('');
   }
   function toggleBP(show) {
+    if (show !== false && linked()) return;                                               // the phone has the backpack
     const el = document.getElementById('bp'); if (show === undefined) show = el.style.display !== 'flex';
     el.style.display = show ? 'flex' : 'none'; if (show) { if (document.exitPointerLock) document.exitPointerLock(); renderBP(); }
   }
@@ -1993,7 +1998,24 @@
   let vy = 0, grounded = false, thrust = 0, minThrust = 0, wasHeld = false, jumpBuf = 0, coyote = 0, dip = 0;
   const clock = new THREE.Clock();
   let frames = 0, acc = 0;
+  // Linked to a phone, this computer is only the controller: the game here stands still (hunger, day and night, fires, walking, chopping) and just the axe is drawn, following the Joy-Con.
+  let ctrlOn = false;
+  const linked = () => !!(netConn && netConn.open);
+  function controllerFrame(dt) {
+    jumpLatch = actLatch = atkLatch = atkHeld = false;                                   // presses belong to the phone
+    toastT -= dt; if (toastT < 0) toastEl.style.opacity = 0;
+    jcDisp.slerp(window.jcQ, 1 - Math.exp(-dt * 30));
+    axe.position.set(0.12, -0.3, -0.62); axe.rotation.set(0.16, 0, 0); axe.scale.setScalar(0.72); if (window.jcActive) axe.quaternion.premultiply(jcDisp);
+    camera.rotation.set(pitch, yaw, 0); axeRig.visible = true; heldRig.visible = false;
+    axeRig.position.copy(camera.position); axeRig.quaternion.copy(camera.quaternion);
+    renderer.clear(); renderer.render(axeScene, camera);
+  }
   function frame() {
+    if (linked() !== ctrlOn) {
+      ctrlOn = !ctrlOn; document.body.classList.toggle('ctrl', ctrlOn);
+      if (ctrlOn) { toggleBP(false); swingT = -1; if (document.exitPointerLock) document.exitPointerLock(); axeHemi.intensity = 0.8; axeSun.intensity = 1.3; }
+    }
+    if (ctrlOn) { controllerFrame(Math.min(clock.getDelta(), 0.1)); return; }
     if (perfPending !== null) { setPerf(perfPending); perfPending = null; }   // resize + draw in the same task: no blank frame
     const raw = clock.getDelta(), dt = Math.min(raw, 0.1), t = clock.elapsedTime;
 
@@ -2278,7 +2300,7 @@
       let nx = (x - sCx) / 1400, ny = (y - sCy) / 1400; const m = Math.hypot(nx, ny);
       if (m < 0.14) return; const k = Math.min(1, (m - 0.14) / 0.86) / m; nx *= k; ny *= k;      // dead zone, then 0..1
       const boost = 0.4 + 0.6 * Math.hypot(nx, ny), dYaw = -nx * 3.0 * dt * boost, dPitch = ny * 2.0 * dt * boost;
-      yaw += dYaw; pitch = Math.max(-1.45, Math.min(1.45, pitch + dPitch));
+      if (!linked()) { yaw += dYaw; pitch = Math.max(-1.45, Math.min(1.45, pitch + dPitch)); }
       netSend({ look: [Math.round(dYaw * 1e4) / 1e4, Math.round(dPitch * 1e4) / 1e4] });    // the phone turns by the same amount
     }
     let mN = 0, mCx = 0, mCy = 0, mSent = '', mAt = 0;
@@ -2393,7 +2415,7 @@
   fullAsk.addEventListener('click', e => { e.stopPropagation(); askFull(false); enterFull().catch(() => {}); });
   $('fullX').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); });
   $('fullX').addEventListener('click', e => { e.stopPropagation(); phoneFull(false); });
-  function stepSlot(d) { selectSlot(((selected + d) % 9 + 9) % 9); netSend({ s: d }); }
+  function stepSlot(d) { if (linked()) netSend({ s: d }); else selectSlot(((selected + d) % 9 + 9) % 9); }
   let netConn = null, netSeq = 0, netLastQ = '', netLastT = 0;
   function netSend(m) { if (netConn && netConn.open) netConn.send(m); }
   function netAxe(q) {                                                                 // skip repeats, but refresh a few times a second
@@ -2416,6 +2438,7 @@
   let netPeer = null;
   function netDrop(b, label, why) { if (netPeer) netPeer.destroy(); netPeer = null; netConn = null; b.textContent = label; if (why) toast(why); }
   async function netHost(b) {                                                          // on the computer: show a code and wait for the phone
+    if (linked()) { netDrop(b, '📡 Send to phone', 'Phone link off — this game carries on'); return; }
     if (netPeer) { toast(b.textContent); return; }
     const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', code = Array.from({ length: 5 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
     b.textContent = '📡 Starting...';
@@ -2423,7 +2446,7 @@
     netPeer = new window.Peer('tree3d-' + code);
     netPeer.on('open', () => { b.textContent = '📡 Code: ' + code; toast('On your phone, tap Receive and type ' + code); });
     netPeer.on('connection', c => {
-      c.on('open', () => { netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (' + code + ')'; toast('Phone linked 📱'); });
+      c.on('open', () => { netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; toast('Phone linked 📱'); });
       c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code; toast('Phone disconnected'); } });
     });
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
