@@ -82,6 +82,41 @@
   body.pc #joy, body.pc #jump, body.pc #atk, body.pc #act { display: none; }
   body.pc #cross { opacity: .9; }
   #hint { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); color: #fff; font-size: 12px; background: rgba(0,0,0,.4); padding: 6px 12px; border-radius: 12px; transition: opacity 1s; pointer-events: none; white-space: normal; width: max-content; max-width: 84vw; text-align: center; line-height: 1.35; }
+  #linkBtns { position: fixed; left: max(14px, env(safe-area-inset-left)); top: calc(max(14px, env(safe-area-inset-top)) + 200px); display: flex; flex-direction: column; align-items: flex-start; gap: 7px; z-index: 30; pointer-events: none; }
+  #linkBtns > div { pointer-events: auto; }
+
+  /* phone held sideways: little height, so the status items share one row and the hotbar sits between the joystick and JUMP */
+  @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
+    :root { --l: max(14px, env(safe-area-inset-left)); --r: max(14px, env(safe-area-inset-right)); --t: max(8px, env(safe-area-inset-top)); --b: max(12px, env(safe-area-inset-bottom)); }
+    #mute { left: var(--l); top: var(--t); }
+    #invBtn { left: calc(var(--l) + 48px); top: var(--t); }
+    #clock { left: calc(var(--l) + 98px); top: calc(var(--t) + 9px); }
+    #hunger { left: calc(var(--l) + 168px) !important; top: calc(var(--t) + 11px) !important; }
+    #cheatRow { left: var(--l); top: calc(var(--t) + 50px); }
+    #linkBtns { left: calc(var(--l) + 70px); top: calc(var(--t) + 50px); flex-flow: row wrap; right: calc(var(--r) + 160px); }
+    #panel { left: auto; right: var(--r); top: var(--t); transform: none; width: min(400px, calc(100% - var(--l) - var(--r) - 280px)); padding: 6px 12px; border-radius: 14px; }
+    #row { margin-bottom: 0; }
+    #title { font-size: 10px; }
+    #level { font-size: 14px; }
+    #stats { margin-top: 0; font-size: 10px; align-items: baseline; }
+    #info { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+    #joy { left: var(--l); bottom: var(--b); width: 124px; height: 124px; }
+    #jump { right: var(--r); bottom: var(--b); width: 74px; height: 74px; font-size: 13px; }
+    #atk { right: var(--r); bottom: calc(var(--b) + 84px); width: 74px; height: 74px; }
+    #act { right: calc(var(--r) + 84px); bottom: calc(var(--b) + 72px); width: 66px; height: 66px; }
+    #hotbar { left: calc(var(--l) + 134px); right: calc(var(--r) + 84px); bottom: var(--b); transform: none; width: max-content; margin: 0 auto; gap: 4px; padding: 5px; }
+    .slot { box-sizing: border-box; width: min(48px, calc((100vw - var(--l) - var(--r) - 262px) / 9)); height: min(48px, calc((100vw - var(--l) - var(--r) - 262px) / 9)); font-size: 24px; }
+
+    #cross { top: 50vh; top: 50lvh; }              /* the 3D view fills the large viewport, so aim at its centre even while Safari's bar is showing */
+    #hp { top: calc(50vh + 22px); top: calc(50lvh + 22px); }
+    #regrow { top: calc(var(--t) + 88px); }
+    #toast { top: calc(var(--t) + 88px); max-width: calc(100vw - var(--l) - var(--r) - 200px); box-sizing: border-box; overflow: hidden; text-overflow: ellipsis; }
+    #itemName { bottom: calc(var(--b) + 70px); }
+    #hint { bottom: calc(var(--b) + 70px); max-width: calc(100vw - var(--l) - var(--r) - 330px); font-size: 11px; }
+    #bpCard { width: min(620px, calc(100% - var(--l) - var(--r))); max-height: calc(100% - var(--b) - 12px); box-sizing: border-box; padding-top: 0; }
+    #bpCard h2 { position: sticky; top: 0; padding: 10px 0 6px; background: rgb(16, 24, 19); z-index: 1; }
+  }
 </style>
 </head>
 <body>
@@ -99,6 +134,7 @@
 </div>
 <div id="regrow">🌱 Regrow tree</div>
 <div id="itemName"></div><div id="invBtn">🎒</div><div id="bp"><div id="bpCard"><h2><span>🎒 Blueprints</span><span id="bpX">✕</span></h2><p class="sub">Craft things from what you collect. Crafted items go to hotbar slot 5 — select it and press ACTION to place.</p><div id="bpList"></div><div id="newGame" style="margin-top:14px;padding:10px;text-align:center;border-radius:10px;background:rgba(255,255,255,.08);color:#ffb4a8;font-size:13px">🗑 New game (erases your save)</div></div></div><div id="toast"></div><div id="clock"></div><div id="cheatRow"><div id="cheat">Cheat</div></div>
+<div id="linkBtns"></div>
 <div id="mute">🔇</div>
 <div id="hint">Joystick: walk · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
 
@@ -2117,7 +2153,7 @@
     if (hunger >= 98) { toast("You're not hungry 😌"); return; }
     const fd = FOODS[foodKey]; food[foodKey]--; hunger = Math.min(100, hunger + fd.h); sfx('tick'); toast('Yum! +' + fd.h + ' ' + fd.icon + (hunger >= 100 ? '  Full' : '')); updateInv();
   }
-  const hungerEl = document.createElement('div');
+  const hungerEl = document.createElement('div'); hungerEl.id = 'hunger';
   hungerEl.style.cssText = 'position:fixed;left:max(14px,env(safe-area-inset-left));top:calc(max(14px,env(safe-area-inset-top)) + 172px);z-index:30;display:flex;align-items:center;gap:6px;pointer-events:none;font:14px system-ui';
   hungerEl.innerHTML = '<span>🍖</span><div style="width:70px;height:9px;border-radius:5px;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.3);overflow:hidden"><i id="hungerFill" style="display:block;height:100%;width:100%;background:#7ed957"></i></div>';
   document.body.appendChild(hungerEl);
@@ -2147,11 +2183,11 @@
   //  JOY-CON (desktop Chrome/Edge, WebHID): one controller swings the axe, another one turns the camera
   // =====================================================================
   window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
-  function createJoy(role, label, topPx) {
+  function createJoy(role, label) {
     const isAxe = role === 'axe', MATKEY = 'tree3d-jcmat-' + role;
     const jb = document.createElement('div'); jb.textContent = label;
-    jb.style.cssText = 'position:fixed;left:max(14px,env(safe-area-inset-left));top:calc(max(14px,env(safe-area-inset-top)) + ' + topPx + 'px);z-index:30;padding:7px 11px;border-radius:10px;background:rgba(12,18,14,.6);border:1px solid rgba(255,255,255,.2);color:#fff;font:600 13px system-ui;cursor:pointer';
-    document.body.appendChild(jb);
+    jb.style.cssText = 'padding:7px 11px;border-radius:10px;background:rgba(12,18,14,.6);border:1px solid rgba(255,255,255,.2);color:#fff;font:600 13px system-ui;cursor:pointer';
+    $('linkBtns').appendChild(jb);
     const RUMBLE_OFF = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40], SWING_DPS = 450, SWING_G = 2.4, GYRO_DPS = 0.070, ACC_G = 0.000244, CAM_GAIN = 1.6;
     // Joy-Con -> game axes is a rotation matrix found by a short calibration (tip forward, lean right), so any way of holding it works
     let JM = null;                                                                   // three row vectors [gameX, gameY, gameZ], each in Joy-Con coordinates
@@ -2321,7 +2357,7 @@
     });
     navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; netSend({ mv: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
   }
-  if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con', 200); createJoy('cam', '🎮 Camera Joy-Con (stick)', 238); createJoy('move', '🎮 Move Joy-Con (left)', 276); }
+  if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con'); createJoy('cam', '🎮 Camera Joy-Con (stick)'); createJoy('move', '🎮 Move Joy-Con (left)'); }
 
   // =====================================================================
   //  PHONE LINK: the computer with the Joy-Cons sends only the axe angle, button presses and camera stick turning to a phone (WebRTC through PeerJS)
@@ -2339,10 +2375,10 @@
     if (window.Peer) return Promise.resolve();
     return new Promise((ok, no) => { const sc = document.createElement('script'); sc.src = 'https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js'; sc.onload = () => ok(); sc.onerror = () => no(new Error('could not load PeerJS')); document.head.appendChild(sc); });
   }
-  function netButton(label, topPx, onTap) {
+  function netButton(label, onTap) {
     const b = document.createElement('div'); b.textContent = label;
-    b.style.cssText = 'position:fixed;left:max(14px,env(safe-area-inset-left));top:calc(max(14px,env(safe-area-inset-top)) + ' + topPx + 'px);z-index:30;padding:7px 11px;border-radius:10px;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.3);color:#fff;font:13px system-ui;cursor:pointer';
-    document.body.appendChild(b);
+    b.style.cssText = 'padding:7px 11px;border-radius:10px;background:rgba(0,0,0,.45);border:1px solid rgba(255,255,255,.3);color:#fff;font:13px system-ui;cursor:pointer';
+    $('linkBtns').appendChild(b);
     b.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); audioInit(); });
     b.addEventListener('click', e => { e.stopPropagation(); onTap(b); });
   }
@@ -2387,8 +2423,8 @@
       c.on('close', () => fail('The computer disconnected'));
     });
   }
-  if ('hid' in navigator) netButton('📡 Send to phone', 314, netHost);
-  if ('ontouchstart' in window || !('hid' in navigator)) netButton('📱 Receive from computer', 'hid' in navigator ? 352 : 200, netJoin);
+  if ('hid' in navigator) netButton('📡 Send to phone', netHost);
+  if ('ontouchstart' in window || !('hid' in navigator)) netButton('📱 Receive from computer', netJoin);
 
   // =====================================================================
   //  AUTOSAVE — your progress is stored on this device and restored when you come back
