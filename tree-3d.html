@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Emberwood">
 <title>3D Tree on Grass</title>
 <style>
   html { background: #6fa8e0; }
@@ -85,6 +89,11 @@
   #linkBtns { position: fixed; left: max(14px, env(safe-area-inset-left)); top: calc(max(14px, env(safe-area-inset-top)) + 200px); display: flex; flex-direction: column; align-items: flex-start; gap: 7px; z-index: 30; pointer-events: none; }
   #linkBtns > div { pointer-events: auto; }
 
+  #fullAsk { position: fixed; inset: 0; z-index: 70; display: none; align-items: center; justify-content: center; text-align: center; background: rgba(0,0,0,.35); color: #fff; font: 700 20px system-ui; text-shadow: 0 1px 4px #000; touch-action: none; cursor: pointer; }
+  #fullX { position: fixed; right: max(14px, env(safe-area-inset-right)); top: max(14px, env(safe-area-inset-top)); width: 40px; height: 40px; border-radius: 50%; background: rgba(12,18,14,.4); color: rgba(255,255,255,.7); font-size: 16px; display: none; align-items: center; justify-content: center; touch-action: none; z-index: 30; cursor: pointer; }
+  body.clean #fullX { display: flex; }           /* linked phone in fullscreen: the Joy-Cons do everything, so the touch controls make way for the view */
+  body.clean #joy, body.clean #jump, body.clean #atk, body.clean #act, body.clean #panel, body.clean #mute, body.clean #invBtn, body.clean #cheatRow, body.clean #linkBtns, body.clean #hint { display: none; }
+
   /* phone held sideways: little height, so the status items share one row and the hotbar sits between the joystick and JUMP */
   @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
     :root { --l: max(14px, env(safe-area-inset-left)); --r: max(14px, env(safe-area-inset-right)); --t: max(8px, env(safe-area-inset-top)); --b: max(12px, env(safe-area-inset-bottom)); }
@@ -134,7 +143,7 @@
 </div>
 <div id="regrow">🌱 Regrow tree</div>
 <div id="itemName"></div><div id="invBtn">🎒</div><div id="bp"><div id="bpCard"><h2><span>🎒 Blueprints</span><span id="bpX">✕</span></h2><p class="sub">Craft things from what you collect. Crafted items go to hotbar slot 5 — select it and press ACTION to place.</p><div id="bpList"></div><div id="newGame" style="margin-top:14px;padding:10px;text-align:center;border-radius:10px;background:rgba(255,255,255,.08);color:#ffb4a8;font-size:13px">🗑 New game (erases your save)</div></div></div><div id="toast"></div><div id="clock"></div><div id="cheatRow"><div id="cheat">Cheat</div></div>
-<div id="linkBtns"></div>
+<div id="linkBtns"></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
 <div id="mute">🔇</div>
 <div id="hint">Joystick: walk · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
 
@@ -2291,6 +2300,7 @@
         if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
         if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
         if (pressed & 0x40) stepSlot(1);
+        const shared = e.data.getUint8(3); if (shared & ~(jdev.prevShared || 0) & 0x02) sendFull(); jdev.prevShared = shared;   // + = fullscreen on / off on the linked phone
         if (pressed & 0x80) { if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
       }
       if (isLeft && role !== 'cam') moveStick(e);                                        // left stick walks, whether or not this Joy-Con also swings the axe
@@ -2362,6 +2372,27 @@
   // =====================================================================
   //  PHONE LINK: the computer with the Joy-Cons sends only the axe angle, button presses and camera stick turning to a phone (WebRTC through PeerJS)
   // =====================================================================
+  // ---- fullscreen on the linked phone: + on the computer's right Joy-Con switches it on and off
+  function sendFull() {
+    if (!netConn || !netConn.open) { toast('Link your phone first, then + makes it fullscreen 📱'); return; }
+    const m = { full: 1, n: ++netSeq }; [0, 150, 400].forEach(ms => setTimeout(() => netSend(m), ms));      // the link may drop a packet, so send it three times; the phone acts on the first
+  }
+  // The phone hides its touch controls (the Joy-Cons do everything) and, where the browser can, hides the browser too. Safari on iPhone can't do that for a web page: there the game
+  // has to be opened from the Home Screen to lose Safari's bars. Other browsers want a real tap first, so if they refuse, ask for one.
+  let fullOn = false, fullTimer = 0;
+  const fullAsk = $('fullAsk'), fsRoot = document.documentElement, fsEnter = fsRoot.requestFullscreen || fsRoot.webkitRequestFullscreen, fsExit = document.exitFullscreen || document.webkitExitFullscreen;
+  const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  function askFull(show) { clearTimeout(fullTimer); fullAsk.style.display = show ? 'flex' : 'none'; if (show) fullTimer = setTimeout(() => askFull(false), 8000); }
+  async function enterFull() { if (fsEnter && !fsEl()) await fsEnter.call(fsRoot); }
+  function phoneFull(on) {
+    fullOn = on; document.body.classList.toggle('clean', on); askFull(false);
+    if (on) enterFull().catch(() => { if (fullOn) askFull(true); }); else if (fsEl()) fsExit.call(document);
+  }
+  ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev => document.addEventListener(ev, () => { if (!fsEl() && fullOn) phoneFull(false); }));   // left with the phone's own gesture
+  fullAsk.addEventListener('pointerdown', e => { e.stopPropagation(); });
+  fullAsk.addEventListener('click', e => { e.stopPropagation(); askFull(false); enterFull().catch(() => {}); });
+  $('fullX').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); });
+  $('fullX').addEventListener('click', e => { e.stopPropagation(); phoneFull(false); });
   function stepSlot(d) { selectSlot(((selected + d) % 9 + 9) % 9); netSend({ s: d }); }
   let netConn = null, netSeq = 0, netLastQ = '', netLastT = 0;
   function netSend(m) { if (netConn && netConn.open) netConn.send(m); }
@@ -2398,7 +2429,7 @@
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
   async function netJoin(b) {                                                          // on the phone: type the code, then the axe follows the computer's Joy-Con
-    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; };
+    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; phoneFull(false); };   // never leave the touch controls hidden without a link
     if (netPeer) { netDrop(b, '📱 Receive from computer', 'Phone link off'); off(); return; }
     const code = (window.prompt('Code shown on the computer') || '').trim().toUpperCase(); if (!code) return;
     b.textContent = '📱 Connecting...';
@@ -2407,12 +2438,13 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0;   // unordered, so a late packet never holds up newer ones
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0;   // unordered, so a late packet never holds up newer ones
       c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
         else if (m.look) { yaw += m.look[0]; pitch = Math.max(-1.45, Math.min(1.45, pitch + m.look[1])); }
         else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
+        else if (m.full) { if (m.n > lastFull) { lastFull = m.n; phoneFull(!fullOn); } }
         else if (m.s) selectSlot(((selected + m.s) % 9 + 9) % 9);
         else if (m.off) window.jcActive = false;
         else if (m.b === 'jump') jumpLatch = true;
