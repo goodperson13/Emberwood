@@ -2255,82 +2255,70 @@
   // =====================================================================
   window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcLook = { x: 0, y: 0, until: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
   function createJoy(role, label) {
-    const isAxe = role === 'axe', MATKEY = 'tree3d-jcmat-' + role;
+    const isAxe = role === 'axe', MATKEY = 'tree3d-jcup-' + role;     // (older calibrations could be made from the wrong pose, so they are not read)
     const jb = document.createElement('div'); jb.textContent = label;
     jb.style.cssText = 'padding:7px 11px;border-radius:10px;background:rgba(12,18,14,.6);border:1px solid rgba(255,255,255,.2);color:#fff;font:600 13px system-ui;cursor:pointer';
     $('linkBtns').appendChild(jb);
     const RUMBLE_OFF = [0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40], SWING_DPS = 450, SWING_G = 2.4, GYRO_DPS = 0.070, ACC_G = 0.000244, CAM_GAIN = 1.6;
     // Joy-Con -> game axes is a rotation matrix found by a short calibration (tip forward, lean right), so any way of holding it works
     let JM = null;                                                                   // three row vectors [gameX, gameY, gameZ], each in Joy-Con coordinates
-    try { const sv = JSON.parse(localStorage.getItem(MATKEY) || (isAxe ? localStorage.getItem('tree3d-jcmat') : null) || 'null'); if (sv && sv.length === 3) JM = sv.map(r => new THREE.Vector3(r[0], r[1], r[2])); } catch (er) {}
+    try { const sv = JSON.parse(localStorage.getItem(MATKEY) || 'null'); if (sv && sv.length === 3) JM = sv.map(r => new THREE.Vector3(r[0], r[1], r[2])); } catch (er) {}
     const toGame = v => new THREE.Vector3(JM[0].x * v[0] + JM[0].y * v[1] + JM[0].z * v[2], JM[1].x * v[0] + JM[1].y * v[1] + JM[1].z * v[2], JM[2].x * v[0] + JM[2].y * v[1] + JM[2].z * v[2]);
-    // accelerometer axes can differ in sign from the gyro's: calibration works out which, by checking that the gyro predicts how gravity moves
-    let DA = null; try { DA = JSON.parse(localStorage.getItem(MATKEY + '-d') || 'null'); } catch (er) {}
-    if (!DA || DA.length !== 3) { DA = [1, 1, 1]; JM = null; }
-    let jdev = null, jcount = 0, jbias = [0, 0, 0], jbacc = [0, 0, 0], jbn = 0, jlast = 0, jrecenter = false, jcal = null, active = false, jlastT = 0;
+    // The gyroscope and the accelerometer of a Joy-Con share the same right-handed axes, and gravity reads as +1 g upwards (Linux hid-nintendo.c), so one matrix serves both.
+    function squareUp() {                                                              // the axe handle is the Joy-Con's own long axis: line the calibrated 'up' up with it exactly
+      if (!JM) return false;
+      const c = JM[1].toArray(), i = [0, 1, 2].reduce((b, k) => Math.abs(c[k]) > Math.abs(c[b]) ? k : b, 0); if (Math.abs(c[i]) < 0.8) { JM = null; return false; }
+      const y = new THREE.Vector3().setComponent(i, Math.sign(c[i])), x = JM[0].clone().addScaledVector(y, -JM[0].dot(y)).normalize();
+      JM = [x, y, x.clone().cross(y)]; return true;
+    }
+    squareUp();
+    let jdev = null, jcount = 0, jbias = [0, 0, 0], jbacc = [0, 0, 0], jbn = 0, jlast = 0, jrecenter = false, jcal = null, active = false;
     const jq = new THREE.Quaternion(), jdq = new THREE.Quaternion(), jG = new THREE.Vector3(0, 1, 0), _jv = new THREE.Vector3(), _jm = new THREE.Vector3(), _ju = new THREE.Vector3();
     const jwait = ms => new Promise(r => setTimeout(r, ms));
     const jsend = (sub, args) => jdev.sendReport(0x01, new Uint8Array([jcount++ & 0x0f, ...RUMBLE_OFF, sub, ...args]));
     const setActive = v => { active = v; if (isAxe) { window.jcActive = v; if (!v) netSend({ off: 1 }); } };
-    const jq0inv = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0);
-    const toGameA = a => toGame([DA[0] * a[0], DA[1] * a[1], DA[2] * a[2]]);
-    // the axe stands upright when the Joy-Con really does: that pose comes from the calibration (which starts upright) and is remembered, however the Joy-Con is held when it connects
-    try { const n = JSON.parse(localStorage.getItem(MATKEY + '-n') || 'null'); if (n && n.length === 4) jq0inv.fromArray(n); } catch (er) {}
-    function setNeutral() { jq0inv.setFromUnitVectors(toGameA(jbacc).normalize(), UP).invert(); try { localStorage.setItem(MATKEY + '-n', JSON.stringify(jq0inv.toArray())); } catch (er) {} }
+    const UP = new THREE.Vector3(0, 1, 0);
     function jcLevel(a) {                                                              // jump to the Joy-Con's real tilt from gravity (turning left/right starts at zero)
-      jG.copy(UP); jq.setFromUnitVectors(toGameA(a).normalize(), UP);
-      if (isAxe) window.jcQ.copy(jq).multiply(jq0inv);
+      jG.copy(UP); jq.setFromUnitVectors(toGame(a).normalize(), UP);
+      if (isAxe) window.jcQ.copy(jq);
     }
-    let jlastA = [0, 1, 0], jlp = null, jsw = null, jease = 0;
+    let jlp = null, jsw = null, jease = 0;
     const jtq = new THREE.Quaternion();
-    if (isAxe) window.jcRecenterAxe = () => { if (!active) { toast('Connect the axe Joy-Con first'); return; } jrecenter = true; toast('Axe matched to your Joy-Con'); };
-    function startCal() {                                                              // guided: tip the controller forward, then lean it right
-      if (jlp) jbacc = jlp.slice();                                                    // redone later: start from how it is held now, not from when it connected
-      jcal = { rec: [], t0: performance.now(), I: [0, 0, 0], I1: null, I2: null, peak: [0, 0, 0], pm: 0, phase: -1 }; setActive(false); jq.identity();
+    if (isAxe) window.jcRecenterAxe = () => { if (!active) { toast('Connect the axe Joy-Con first'); return; } jrecenter = true; toast('Axe matched to your Joy-Con' + (document.body.classList.contains('pc') ? '  (looks wrong? keep the Axe button pressed to calibrate)' : '')); };
+    function startCal() {                                                              // guided: hold it upright, tip it forward, then lean it right
+      jcal = { t0: performance.now(), I: [0, 0, 0], I1: null, I2: null, up: [0, 0, 0], peak: [0, 0, 0], pm: 0, phase: -1 }; setActive(false); jq.identity();
     }
-    function calStep(g) {                                                              // g = bias-corrected gyro, deg/s, Joy-Con frame
+    function calStep(g, a) {                                                           // g = bias-corrected gyro, deg/s; a = accelerometer, g; both in the Joy-Con's own axes
       const c = jcal, el = performance.now() - c.t0;
-      const ph = el < 3200 ? 0 : el < 5200 ? 1 : el < 8400 ? 2 : 3;
+      const ph = el < 3000 ? 0 : el < 6200 ? 1 : el < 8200 ? 2 : el < 11400 ? 3 : 4;
       if (ph !== c.phase) {
-        if (c.phase === 0) c.I1 = c.peak.slice(); if (c.phase === 2) c.I2 = c.peak.slice();
+        if (c.phase === 1) c.I1 = c.peak.slice(); if (c.phase === 3) c.I2 = c.peak.slice();
         c.phase = ph; c.I = [0, 0, 0]; c.peak = [0, 0, 0]; c.pm = 0;
-        if (ph === 0) { toast(label + ': tip it FORWARD (top away from you) and hold it there'); jb.textContent = '🎮 Tip FORWARD'; }
-        if (ph === 1) { toast('Back to the start position'); jb.textContent = '🎮 Back to start'; }
-        if (ph === 2) { toast('Now LEAN it to the RIGHT and hold it there'); jb.textContent = '🎮 Lean RIGHT'; }
-        if (ph === 3) { finishCal(); return; }
+        if (ph === 0) { toast(label + ': hold it straight UP, like the handle of an axe'); jb.textContent = '🎮 Hold it UPRIGHT'; }
+        if (ph === 1) { toast('Now tip it FORWARD (top away from you) and hold it there'); jb.textContent = '🎮 Tip FORWARD'; }
+        if (ph === 2) { toast('Back to upright'); jb.textContent = '🎮 Back to UPRIGHT'; }
+        if (ph === 3) { toast('Now LEAN it to the RIGHT and hold it there'); jb.textContent = '🎮 Lean RIGHT'; }
+        if (ph === 4) { finishCal(); return; }
       }
-      if (ph === 0 || ph === 2) {
-        for (let i = 0; i < 3; i++) c.I[i] += g[i] * Math.PI / 180 * 0.015;
+      if (ph === 0 && el > 2000) for (let i = 0; i < 3; i++) c.up[i] += a[i];
+      if (ph === 1 || ph === 3) {
+        for (let i = 0; i < 3; i++) c.I[i] += g[i] * Math.PI / 180 * 0.005;
         const m = Math.hypot(c.I[0], c.I[1], c.I[2]); if (m > c.pm) { c.pm = m; c.peak = c.I.slice(); }
       }
     }
-    function pickD(rec) {                                                              // choose the accelerometer axis signs that agree best with what the gyro says happened
-      let best = 1e9, bd = [1, 1, 1];
-      for (let m = 0; m < 8; m++) {
-        const d = [m & 1 ? -1 : 1, m & 2 ? -1 : 1, m & 4 ? -1 : 1]; let err = 0, v = null;
-        for (let i = 0; i < rec.length; i++) {
-          const r = rec[i], am = Math.hypot(r[0], r[1], r[2]); if (am < 0.8 || am > 1.2) { v = null; continue; }
-          const A = toGame([d[0] * r[0], d[1] * r[1], d[2] * r[2]]).normalize();
-          if (!v || i % 200 === 0) { v = A.clone(); continue; }
-          const w = toGame([r[3], r[4], r[5]]).multiplyScalar(Math.PI / 180);
-          v.add(w.cross(v).multiplyScalar(-0.005)).normalize(); err += 1 - v.dot(A);
-        }
-        if (err < best) { best = err; bd = d; }
-      }
-      DA = bd;                                                                         // gyro can't tell up from down, so the upright pose you started in decides the overall sign
-      const up = toGameA(jbacc).normalize().dot(UP); if (up < 0) DA = DA.map(v => -v);
-    }
     function finishCal() {
       const c = jcal; jcal = null; const u1 = new THREE.Vector3(...c.I1), u2 = new THREE.Vector3(...c.I2);
-      if (u1.length() < 0.35 || u2.length() < 0.35) { toast('Didn\'t catch that — tap the button to try again'); jb.textContent = label; return; }
+      const again = why => { toast(why + ' — click the button to try again'); jb.textContent = '🎮 Calibrate again'; };
+      if (u1.length() < 0.35 || u2.length() < 0.35) { again('Didn\'t catch that'); return; }
       u1.normalize(); const b3 = u2.clone().sub(u1.clone().multiplyScalar(u2.dot(u1)));
-      if (b3.length() < 0.35) { toast('Those two motions looked the same — tap the button to try again'); jb.textContent = label; return; }
-      b3.normalize(); const b2 = u1.clone().cross(b3);
+      if (b3.length() < 0.35) { again('Those two motions looked the same'); return; }
+      b3.normalize(); const b2 = u1.clone().cross(b3), was = JM;
       JM = [u1.clone().negate(), b2.negate(), b3.clone().negate()];                    // game x = -(tip forward), game z = -(lean right), game y completes the set
-      pickD(c.rec);
-      try { localStorage.setItem(MATKEY, JSON.stringify(JM.map(v => [v.x, v.y, v.z]))); localStorage.setItem(MATKEY + '-d', JSON.stringify(DA)); } catch (er) {}
-      if (isAxe) { setNeutral(); jcLevel(jlastA); }
-      setActive(true); jlastT = 0; jb.textContent = isAxe ? '🎮 Axe: swing to chop' : '🎮 Camera: turn to look';
+      if (JM[1].dot(new THREE.Vector3(...c.up).normalize()) < 0.7 || !squareUp()) { JM = was; again('Start with it upright, then tip forward and lean right'); return; }      // gravity must agree with where 'up' came out
+      { const y = JM[1], z = u2.clone().negate(); z.addScaledVector(y, -z.dot(y)).normalize(); JM[0].add(y.clone().cross(z)).normalize(); JM[2].copy(JM[0]).cross(y); }      // 'forward' = the average of what the tip and the lean say
+      try { localStorage.setItem(MATKEY, JSON.stringify(JM.map(v => [v.x, v.y, v.z]))); } catch (er) {}
+      if (isAxe) jcLevel(jlp);
+      setActive(true); jb.textContent = isAxe ? '🎮 Axe: swing to chop' : '🎮 Camera: turn to look';
       toast(isAxe ? 'Calibrated! The axe follows your Joy-Con now 🪓' : 'Calibrated! Turn this Joy-Con to look around 👀');
     }
     // camera Joy-Con: its analog stick turns the view (12-bit values packed into 3 bytes; right stick at offset 8, left at 5 once the report ID is dropped)
@@ -2383,9 +2371,9 @@
           jbias = jbias.map(v => v / 270); jbacc = jbacc.map(v => v / 270);
           if (JM) { if (isAxe) jcLevel(jbacc); setActive(true); jb.textContent = isAxe ? '🎮 Axe: swing to chop' : '🎮 Camera: turn to look'; toast(label + ' ready' + (isAxe ? ' — the axe follows it 🪓' : ' — turn it to look around 👀')); }
           else startCal(); } continue; }
-        jlastA = a; jlp = jlp ? jlp.map((v, i) => v + (a[i] - v) * 0.08) : a.slice();      // smoothed gravity (for recentering, and a steadier reference)
+        jlp = jlp ? jlp.map((v, i) => v + (a[i] - v) * 0.08) : a.slice();      // smoothed gravity (for recentering, and a steadier reference)
         const gd = [g[0] - jbias[0], g[1] - jbias[1], g[2] - jbias[2]], rate = Math.hypot(gd[0], gd[1], gd[2]);
-        if (jcal) { if (jcal.rec) jcal.rec.push(a.concat(gd)); if (k === 0) calStep(gd); continue; }
+        if (jcal) { calStep(gd, a); continue; }
         if (!JM) continue;
         const w = toGame(rate < 1.5 ? [0, 0, 0] : gd).multiplyScalar(Math.PI / 180);                              // angular velocity in game axes (rad/s)
         if (!isAxe) {                                                                    // camera: the controller's turning speed becomes look speed
@@ -2404,27 +2392,27 @@
         // after a fast move, recenter once you slow down (ordinary slow moves are never touched)
         if (rate > 250) jease = 80;
         else if (jease > 0 && rate < 80 && am > 0.85 && am < 1.15) {
-          _jm.copy(toGameA(a)).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);     // fix tip and lean only: your left/right turn is kept
+          _jm.copy(toGame(a)).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);     // fix tip and lean only: your left/right turn is kept
           jdq.set(0, 0, 0, 1).slerp(jtq, 0.06); jq.premultiply(jdq).normalize(); jease--;
         }
       }
       if (!active) return;
       if (!isAxe) { yaw += lookYaw * CAM_GAIN; pitch = Math.max(-1.45, Math.min(1.45, pitch + lookPitch * CAM_GAIN)); return; }
-      window.jcQ.copy(jq).multiply(jq0inv);
+      window.jcQ.copy(jq);
       netAxe(window.jcQ);
       const now = performance.now();
       if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; atkLatch = true; netSend({ b: 'atk' }); }
     }
-    let confirmRecal = false;
+    let holdT = 0;
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => jb.addEventListener(ev, () => clearTimeout(holdT)));
     jb.addEventListener('pointerdown', async e => {
       e.preventDefault(); e.stopPropagation(); audioInit();
       if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
-      if (jdev && active) {
-        if (confirmRecal) { confirmRecal = false; startCal(); return; }
-        if (isAxe) { jrecenter = true; toast('Axe matched to your Joy-Con  (tap twice quickly to redo its calibration)'); } else toast('Tap again quickly to redo the camera Joy-Con calibration');
-        confirmRecal = true; setTimeout(() => { confirmRecal = false; }, 1500); return;
+      if (jdev && jcal) return;                                                          // calibrating: follow the steps on the screen
+      if (jdev && active) {                                                              // click = the same as ZR; keep it pressed = calibrate again
+        window.jcRecenterAxe(); clearTimeout(holdT); holdT = setTimeout(startCal, 1500); return;
       }
-      if (jdev && !jcal && !active && jbn >= 90) { startCal(); return; }
+      if (jdev && isAxe && jbn >= 90) { startCal(); return; }                            // connected, but the calibration didn't work out
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
         jdev = ds[0]; if (isAxe) window.jcPose = true; if (!jdev.opened) await jdev.open();
