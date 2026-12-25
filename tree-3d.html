@@ -56,7 +56,7 @@
   #cross.hot { width: 14px; height: 14px; margin: -7px 0 0 -7px; background: rgba(255,170,60,.95); }
   #hp { position: fixed; left: 50%; top: calc(50% + 22px); width: 90px; height: 7px; margin-left: -45px; border-radius: 4px; background: rgba(0,0,0,.45); overflow: hidden; opacity: 0; transition: opacity .25s; pointer-events: none; }
   #hp i { display: block; height: 100%; width: 100%; background: linear-gradient(90deg, #ff5252, #ffb74d); }
-  #regrow { position: fixed; left: 50%; top: calc(max(12px, env(safe-area-inset-top)) + 138px); transform: translateX(-50%); padding: 10px 18px; border-radius: 22px; border: 2px solid rgba(255,255,255,.5); background: rgba(40,120,50,.7); color: #fff; font-size: 14px; font-weight: 700; display: none; touch-action: none; }
+  #regrow { position: fixed; left: 50%; top: calc(max(12px, env(safe-area-inset-top)) + 122px); transform: translateX(-50%); padding: 10px 18px; border-radius: 22px; border: 2px solid rgba(255,255,255,.5); background: rgba(40,120,50,.7); color: #fff; font-size: 14px; font-weight: 700; display: none; touch-action: none; }
   #mute { position: fixed; left: max(14px, env(safe-area-inset-left)); top: max(14px, env(safe-area-inset-top)); width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255,255,255,.3); background: rgba(12,18,14,.55); color: #fff; font-size: 18px; display: flex; align-items: center; justify-content: center; touch-action: none; }
   .slot i { position: absolute; right: 5px; bottom: 2px; font: 700 12px system-ui; font-style: normal; text-shadow: 0 1px 2px #000; }
   #toast { position: fixed; left: 50%; top: calc(max(12px, env(safe-area-inset-top)) + 100px); transform: translateX(-50%); color: #fff; font: 600 14px system-ui; background: rgba(0,0,0,.55); padding: 8px 16px; border-radius: 16px; opacity: 0; transition: opacity .35s; pointer-events: none; white-space: nowrap; z-index: 40; }
@@ -86,7 +86,12 @@
   .bpRow button { border: 0; border-radius: 12px; padding: 9px 14px; font: 700 13px system-ui; background: #ffb74d; color: #2b1b00; cursor: pointer; }
   .bpRow button:disabled { background: rgba(255,255,255,.15); color: rgba(255,255,255,.4); cursor: default; }
   #clock { position: fixed; left: max(14px, env(safe-area-inset-left)); top: calc(max(14px, env(safe-area-inset-top)) + 48px); color: #fff; font: 600 12px system-ui; background: rgba(12,18,14,.55); padding: 3px 8px; border-radius: 10px; pointer-events: none; }
-  body.pc #joy, body.pc #jump, body.pc #atk, body.pc #act { display: none; }
+  #spr { width: 64px; height: 64px; font-size: 11px; right: calc(max(24px, env(safe-area-inset-right)) + 10px); bottom: calc(max(34px, env(safe-area-inset-bottom)) + 196px); border-color: rgba(120,200,255,.8); }
+  #stamina { position: fixed; left: calc(max(14px, env(safe-area-inset-left)) + 112px); top: calc(max(14px, env(safe-area-inset-top)) + 172px); z-index: 30; display: flex; align-items: center; gap: 6px; pointer-events: none; font: 14px system-ui; }
+  #stamina div { width: 70px; height: 9px; border-radius: 5px; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.3); overflow: hidden; }
+  #staminaFill { display: block; height: 100%; width: 100%; background: #5ac8fa; }
+  body.pc #stamina { left: max(14px, env(safe-area-inset-left)); }
+  body.pc #spr, body.pc #joy, body.pc #jump, body.pc #atk, body.pc #act { display: none; }
   body.pc #hunger { display: none !important; }   /* hunger is for the phone only */
   body.pc #cross { opacity: .9; }
   #hint { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); color: #fff; font-size: 12px; background: rgba(0,0,0,.4); padding: 6px 12px; border-radius: 12px; transition: opacity 1s; pointer-events: none; white-space: normal; width: max-content; max-width: 84vw; text-align: center; line-height: 1.35; }
@@ -98,9 +103,9 @@
   #ctrlNote { position: fixed; left: 50%; bottom: 36px; text-shadow: 0 1px 6px #000; transform: translateX(-50%); width: max-content; max-width: 84vw; text-align: center; color: #fff; font: 700 22px system-ui; line-height: 1.5; display: none; pointer-events: none; }
   #ctrlNote small { display: block; font-weight: 400; font-size: 14px; opacity: .7; }
   body.ctrl #ctrlNote { display: block; }        /* a computer linked to a phone is only the controller: no game on its screen */
-  body.ctrl #joy, body.ctrl #jump, body.ctrl #atk, body.ctrl #act, body.ctrl #panel, body.ctrl #hotbar, body.ctrl #clock, body.ctrl #hunger, body.ctrl #invBtn, body.ctrl #cheatRow, body.ctrl #cross, body.ctrl #hp, body.ctrl #regrow, body.ctrl #itemName, body.ctrl #hint { display: none !important; }
+  body.ctrl #spr, body.ctrl #stamina, body.ctrl #joy, body.ctrl #jump, body.ctrl #atk, body.ctrl #act, body.ctrl #panel, body.ctrl #hotbar, body.ctrl #clock, body.ctrl #hunger, body.ctrl #invBtn, body.ctrl #cheatRow, body.ctrl #cross, body.ctrl #hp, body.ctrl #regrow, body.ctrl #itemName, body.ctrl #hint { display: none !important; }
   body.clean #fullX { display: flex; }           /* linked phone in fullscreen: the Joy-Cons do everything, so the touch controls make way for the view */
-  body.clean #joy, body.clean #jump, body.clean #atk, body.clean #act, body.clean #panel, body.clean #mute, body.clean #invBtn, body.clean #cheatRow, body.clean #linkBtns, body.clean #hint { display: none; }
+  body.clean #spr, body.clean #joy, body.clean #jump, body.clean #atk, body.clean #act, body.clean #panel, body.clean #mute, body.clean #invBtn, body.clean #cheatRow, body.clean #linkBtns, body.clean #hint { display: none; }
 
   /* phone held sideways: little height, so the status items share one row and the hotbar sits between the joystick and JUMP */
   @media (orientation: landscape) and (max-height: 500px) and (pointer: coarse) {
@@ -108,7 +113,9 @@
     #mute { left: var(--l); top: var(--t); }
     #invBtn { left: calc(var(--l) + 48px); top: var(--t); }
     #clock { left: calc(var(--l) + 98px); top: calc(var(--t) + 9px); }
-    #hunger { left: calc(var(--l) + 168px) !important; top: calc(var(--t) + 11px) !important; }
+    #hunger { left: calc(var(--l) + 168px) !important; top: calc(var(--t) + 2px) !important; }
+    #stamina { left: calc(var(--l) + 168px); top: calc(var(--t) + 22px); }
+    #spr { right: calc(var(--r) + 7px); bottom: calc(var(--b) + 168px); width: 60px; height: 60px; }
     #cheatRow { left: var(--l); top: calc(var(--t) + 50px); }
     #linkBtns { left: calc(var(--l) + 70px); top: calc(var(--t) + 50px); flex-flow: row wrap; right: calc(var(--r) + 160px); }
     #panel { left: auto; right: var(--r); top: var(--t); transform: none; width: min(400px, calc(100% - var(--l) - var(--r) - 280px)); padding: 6px 12px; border-radius: 14px; }
@@ -145,6 +152,7 @@
 <div id="jump">JUMP</div>
 <div class="rbtn" id="atk">ATTACK</div>
 <div class="rbtn" id="act">ACTION</div>
+<div class="rbtn" id="spr">SPRINT</div><div id="stamina"><span>⚡</span><div><i id="staminaFill"></i></div></div>
 <div id="cross"></div><div id="hp"><i></i></div>
 <div id="hotbar">
   <div class="slot sel" data-i="0"><b>1</b>🪓</div><div class="slot" data-i="1"><b>2</b></div><div class="slot" data-i="2"><b>3</b></div><div class="slot" data-i="3"><b>4</b></div><div class="slot" data-i="4"><b>5</b></div><div class="slot" data-i="5"><b>6</b></div><div class="slot" data-i="6"><b>7</b></div><div class="slot" data-i="7"><b>8</b></div><div class="slot" data-i="8"><b>9</b></div>
@@ -153,7 +161,7 @@
 <div id="itemName"></div><div id="invBtn">🎒</div><div id="bp"><div id="bpCard"><h2><span>🎒 Blueprints</span><span id="bpX">✕</span></h2><p class="sub">Craft things from what you collect. Crafted items go to hotbar slot 5 — select it and press ACTION to place.</p><div id="bpList"></div><div id="newGame" style="margin-top:14px;padding:10px;text-align:center;border-radius:10px;background:rgba(255,255,255,.08);color:#ffb4a8;font-size:13px">🗑 New game (erases your save)</div></div></div><div id="toast"></div><div id="clock"></div><div id="cheatRow"><div id="cheat">Cheat</div></div>
 <div id="linkBtns"></div><div id="ctrlNote"><span id="ctrlMsg"></span><small>This computer only sends your Joy-Cons. Its own game is paused.</small></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
 <div id="mute">🔇</div>
-<div id="hint">Joystick: walk · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
+<div id="hint">Joystick: walk · SPRINT · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
 
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js"></script>
 <script>
@@ -915,7 +923,7 @@
   window.addEventListener('blur', () => { for (const k in keys) keys[k] = false; atkHeld = false; });
   if (matchMedia('(pointer: fine)').matches && !matchMedia('(any-pointer: coarse)').matches) {        // mouse + keyboard machine
     document.body.classList.add('pc');
-    $('hint').innerHTML = 'WASD move · Shift run · Space jump · click to capture mouse, then move to look · left click / F chop · 1-5 or scroll = hotbar · E action · M sound · Esc frees the mouse';
+    $('hint').innerHTML = 'WASD move · Shift sprint · Space jump · click to capture mouse, then move to look · left click / F chop · 1-5 or scroll = hotbar · E action · M sound · Esc frees the mouse';
   }
   setTimeout(() => { $('hint').style.opacity = 0; }, 9000);
   // tap to go round: off, 60, 30. Phones start on Auto 30; the choice and the detail it settled on are remembered
@@ -2042,6 +2050,26 @@
     axeRig.position.copy(camera.position); axeRig.quaternion.copy(camera.quaternion);
     renderer.clear(); renderer.render(axeScene, camera);
   }
+  const WALK = 1.4, SPRINT = 5;              // metres per second, a person's pace (your eyes are 1.7 m up)
+  // Sprint: Y on the right Joy-Con, the SPRINT button, or Shift. A tap keeps you sprinting until you stop, tap again or run out of breath; holding it sprints while held.
+  let sprintOn = false, sprintAt = 0, sprintMix = 0, stamina = 100, winded = false, restT = 0;
+  function sprintPress() {
+    if (sprintOn) { sprintOn = false; sprintAt = 0; return; }
+    if (winded) { toast('Out of breath 😮‍💨 — rest a moment'); return; }
+    sprintOn = true; sprintAt = performance.now();
+  }
+  function sprintRelease() { if (sprintOn && performance.now() - sprintAt > 400) sprintOn = false; }
+  function updateSprint(dt, mag) {
+    const moving = mag > 0.1; if (sprintOn && !moving && performance.now() - sprintAt > 1500) sprintOn = false;      // pressed just before setting off still counts
+    const go = moving && !winded && (sprintOn || !!keys.ShiftLeft || !!keys.ShiftRight);
+    if (go) { restT = 0; stamina = Math.max(0, stamina - dt * 100 / 8); if (stamina <= 0) { winded = true; sprintOn = false; toast('Out of breath 😮‍💨'); } }      // 8 seconds of sprint
+    else { restT += dt; if (restT > 1) stamina = Math.min(100, stamina + dt * 100 / 12); if (stamina >= 25) winded = false; }                             // full again after 12
+    sprintMix += ((go ? 1 : 0) - sprintMix) * Math.min(1, dt * 6);
+    $('staminaFill').style.width = stamina + '%'; $('staminaFill').style.background = winded ? '#ff5a4a' : '#5ac8fa'; $('spr').classList.toggle('on', go);
+  }
+  { const el = $('spr');
+    el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); audioInit(); sprintPress(); });
+    ['pointerup', 'pointercancel'].forEach(ev => el.addEventListener(ev, sprintRelease)); }
   let drawnAt = 0;
   function frame(now) {
     if (autoFps === 30 && !ctrlOn && now) { if (now - drawnAt < 27) return; drawnAt = now; }      // draw every other screen refresh, so 30 is even instead of wobbling between 20 and 60
@@ -2060,9 +2088,10 @@
     if (keys.KeyW || keys.ArrowUp) my += 1; if (keys.KeyS || keys.ArrowDown) my -= 1;
     if (keys.KeyD || keys.ArrowRight) mx += 1; if (keys.KeyA || keys.ArrowLeft) mx -= 1;
     let mag = Math.min(1, Math.hypot(mx, my)); if (mag > 0.97) mag = 1;                 // rounding must not cost speed on the diagonals
+    updateSprint(dt, mag);
     let wx = 0, wz = 0;
     if (mag > 0.02) {
-      const spd = (5 + 5 * smooth(0.85, 1, mag) + (keys.ShiftLeft ? 5 : 0)) * mag * (hunger <= 0 ? 0.6 : 1), l = Math.hypot(mx, my);
+      const spd = (WALK + (SPRINT - WALK) * sprintMix) * mag * (hunger <= 0 ? 0.6 : 1), l = Math.hypot(mx, my);
       mx /= l; my /= l;
       wx = (-Math.sin(yaw) * my + Math.cos(yaw) * mx) * spd;
       wz = (-Math.cos(yaw) * my - Math.sin(yaw) * mx) * spd;
@@ -2124,7 +2153,7 @@
     if (pCount) pGeo.attributes.position.needsUpdate = true;
 
     dip += (0 - dip) * Math.min(1, dt * 9);          // landing camera dip, springs back
-    updateTool(dt, mag, t);
+    updateTool(dt, mag * (1 + sprintMix), t);
     updateWorld(dt, t);
     cullGrass();
     const shx = (Math.random() - 0.5) * shake, shy = (Math.random() - 0.5) * shake;
@@ -2309,8 +2338,9 @@
       const isLeft = jdev && jdev.productId === 0x2006;
       const btn = e.data.getUint8(isLeft ? 4 : 2), was = (jdev && jdev.prevBtn) || 0, pressed = btn & ~was; if (jdev) jdev.prevBtn = btn;
       if (isLeft) { if (pressed & 0x40) stepSlot(-1); }                                  // left Joy-Con: L = previous hotbar slot
-      else {                                                                             // right Joy-Con: A = 0x08, B = 0x04, X = 0x02, R = 0x40, ZR = 0x80
+      else {                                                                             // right Joy-Con: Y = 0x01, A = 0x08, B = 0x04, X = 0x02, R = 0x40, ZR = 0x80
         if (btn & 0x08) joyJump(pressed & 0x08); else if (was & 0x08) { padJump = 0; netSend({ j: 0, n: ++netSeq }); }
+        if (pressed & 0x01) joySprint(true); else if (was & ~btn & 0x01) joySprint(false);
         if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
         if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
         if (pressed & 0x40) stepSlot(1);
@@ -2402,6 +2432,10 @@
   $('fullX').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); });
   $('fullX').addEventListener('click', e => { e.stopPropagation(); phoneFull(false); });
   let jumpId = 0, jumpAt = 0;
+  function joySprint(down) {                                                           // Y pressed or let go; said three times in case the link drops a packet, and acted on once
+    if (!linked()) { if (down) sprintPress(); else sprintRelease(); return; }
+    const m = { spr: down ? 1 : 0, n: ++netSeq }; [0, 60, 150].forEach(ms => setTimeout(() => netSend(m), ms));
+  }
   function joyJump(isNew) {                                                            // A is down: keep saying so, with a number per press, so a lost packet can't lose the jump or leave it stuck
     const now = performance.now(); padJump = now + 100;
     if (isNew) { jumpId++; jumpLatch = true; } else if (now - jumpAt < 80) return;
@@ -2447,7 +2481,7 @@
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
   async function netJoin(b) {                                                          // on the phone: type the code, then the axe follows the computer's Joy-Con
-    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; phoneFull(false); };   // never leave the touch controls hidden without a link
+    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; sprintOn = false; phoneFull(false); };   // never leave the touch controls hidden without a link
     if (netPeer) { netDrop(b, '📱 Receive from computer', 'Phone link off'); off(); return; }
     const code = (window.prompt('Code shown on the computer') || '').trim().toUpperCase(); if (!code) return;
     b.textContent = '📱 Connecting...';
@@ -2456,7 +2490,7 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0, lastCam = 0;   // unordered, so a late packet never holds up newer ones
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0, lastCam = 0, lastSpr = 0;   // unordered, so a late packet never holds up newer ones
       c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
@@ -2464,6 +2498,7 @@
         else if (m.cam) { if (m.n > lastCam) { lastCam = m.n; const L = window.jcLook; L.x = m.cam[0]; L.y = m.cam[1]; L.until = performance.now() + 250; } }
         else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
         else if ('j' in m) { if (m.n > lastJ) { lastJ = m.n; if (m.j && m.j !== lastJump) { lastJump = m.j; jumpLatch = true; } padJump = m.j ? performance.now() + 250 : 0; } }
+        else if ('spr' in m) { if (m.n > lastSpr) { lastSpr = m.n; if (m.spr) sprintPress(); else sprintRelease(); } }
         else if (m.full) { if (m.n > lastFull) { lastFull = m.n; phoneFull(!fullOn); } }
         else if (m.s) selectSlot(((selected + m.s) % 9 + 9) % 9);
         else if (m.off) window.jcActive = false;
