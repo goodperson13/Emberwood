@@ -899,6 +899,7 @@
   window.addEventListener('wheel', e => {  selectSlot(((selected + (e.deltaY > 0 ? 1 : -1)) % 9 + 9) % 9); }, { passive: true });
 
   let jumpHeld = false, jumpLatch = false;   // latch: a tap shorter than one frame still counts
+  let padJump = 0;                           // a Joy-Con's A is held down until this time (holding = jumping higher, same as the JUMP button and the space bar)
   const jumpEl = $('jump');
   jumpEl.addEventListener('pointerdown', e => { jumpHeld = true; jumpLatch = true; jumpEl.classList.add('on'); jumpEl.setPointerCapture(e.pointerId); e.preventDefault(); });
   const jumpOff = () => { jumpHeld = false; jumpEl.classList.remove('on'); };
@@ -2047,7 +2048,7 @@
     const cp = camera.position;
 
     // physics in small fixed substeps so jump height is the same at any frame rate
-    const held = jumpHeld || keys.Space || jumpLatch;
+    const held = jumpHeld || keys.Space || jumpLatch || performance.now() < padJump;
     jumpLatch = false;
     if (held && !wasHeld) jumpBuf = 0.15;           // press slightly before landing still counts
     wasHeld = held;
@@ -2247,15 +2248,18 @@
     const setActive = v => { active = v; if (isAxe) { window.jcActive = v; if (!v) netSend({ off: 1 }); } };
     const jq0inv = new THREE.Quaternion(), UP = new THREE.Vector3(0, 1, 0);
     const toGameA = a => toGame([DA[0] * a[0], DA[1] * a[1], DA[2] * a[2]]);
-    function setNeutral() { jq0inv.setFromUnitVectors(toGameA(jbacc).normalize(), UP).invert(); }   // the pose you held still in at connect = the axe's upright pose
+    // the axe stands upright when the Joy-Con really does: that pose comes from the calibration (which starts upright) and is remembered, however the Joy-Con is held when it connects
+    try { const n = JSON.parse(localStorage.getItem(MATKEY + '-n') || 'null'); if (n && n.length === 4) jq0inv.fromArray(n); } catch (er) {}
+    function setNeutral() { jq0inv.setFromUnitVectors(toGameA(jbacc).normalize(), UP).invert(); try { localStorage.setItem(MATKEY + '-n', JSON.stringify(jq0inv.toArray())); } catch (er) {} }
     function jcLevel(a) {                                                              // jump to the Joy-Con's real tilt from gravity (turning left/right starts at zero)
       jG.copy(UP); jq.setFromUnitVectors(toGameA(a).normalize(), UP);
       if (isAxe) window.jcQ.copy(jq).multiply(jq0inv);
     }
     let jlastA = [0, 1, 0], jlp = null, jsw = null, jease = 0;
     const jtq = new THREE.Quaternion();
-    if (isAxe) window.jcRecenterAxe = () => { if (!active) { toast('Connect the axe Joy-Con first'); return; } jrecenter = true; jease = 0; toast('Axe recentered'); };
+    if (isAxe) window.jcRecenterAxe = () => { if (!active) { toast('Connect the axe Joy-Con first'); return; } jrecenter = true; toast('Axe matched to your Joy-Con'); };
     function startCal() {                                                              // guided: tip the controller forward, then lean it right
+      if (jlp) jbacc = jlp.slice();                                                    // redone later: start from how it is held now, not from when it connected
       jcal = { rec: [], t0: performance.now(), I: [0, 0, 0], I1: null, I2: null, peak: [0, 0, 0], pm: 0, phase: -1 }; setActive(false); jq.identity();
     }
     function calStep(g) {                                                              // g = bias-corrected gyro, deg/s, Joy-Con frame
@@ -2331,10 +2335,10 @@
     function onJoy(e) {
       if (e.reportId !== 0x30) return;
       const isLeft = jdev && jdev.productId === 0x2006;
-      const btn = e.data.getUint8(isLeft ? 4 : 2), pressed = btn & ~((jdev && jdev.prevBtn) || 0); if (jdev) jdev.prevBtn = btn;
+      const btn = e.data.getUint8(isLeft ? 4 : 2), was = (jdev && jdev.prevBtn) || 0, pressed = btn & ~was; if (jdev) jdev.prevBtn = btn;
       if (isLeft) { if (pressed & 0x40) stepSlot(-1); }                                  // left Joy-Con: L = previous hotbar slot
       else {                                                                             // right Joy-Con: A = 0x08, B = 0x04, X = 0x02, R = 0x40, ZR = 0x80
-        if (pressed & 0x08) { jumpLatch = true; netSend({ b: 'jump' }); }
+        if (btn & 0x08) joyJump(pressed & 0x08); else if (was & 0x08) { padJump = 0; netSend({ j: 0, n: ++netSeq }); }
         if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
         if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
         if (pressed & 0x40) stepSlot(1);
@@ -2352,9 +2356,9 @@
         if (jbn < 90 && a[0] === 0 && a[1] === 0 && a[2] === 0) continue;          // empty readings before the motion sensor switches on would skew the zero point
         if (jbn < 90) { for (let i = 0; i < 3; i++) { jbias[i] += g[i]; jbacc[i] += a[i]; } jbn += 1 / 3; if (jbn >= 90) {
           jbias = jbias.map(v => v / 270); jbacc = jbacc.map(v => v / 270);
-          if (JM) { if (isAxe) { setNeutral(); jcLevel(jbacc); } setActive(true); jb.textContent = isAxe ? '🎮 Axe: swing to chop' : '🎮 Camera: turn to look'; toast(label + ' ready' + (isAxe ? ' — the axe follows it 🪓' : ' — turn it to look around 👀')); }
+          if (JM) { if (isAxe) jcLevel(jbacc); setActive(true); jb.textContent = isAxe ? '🎮 Axe: swing to chop' : '🎮 Camera: turn to look'; toast(label + ' ready' + (isAxe ? ' — the axe follows it 🪓' : ' — turn it to look around 👀')); }
           else startCal(); } continue; }
-        jlastA = a; jlp = jlp ? jlp.map((v, i) => v + (a[i] - v) * 0.02) : a.slice();      // smoothed gravity (for recentering, and a steadier reference)
+        jlastA = a; jlp = jlp ? jlp.map((v, i) => v + (a[i] - v) * 0.08) : a.slice();      // smoothed gravity (for recentering, and a steadier reference)
         const gd = [g[0] - jbias[0], g[1] - jbias[1], g[2] - jbias[2]], rate = Math.hypot(gd[0], gd[1], gd[2]);
         if (jcal) { if (jcal.rec) jcal.rec.push(a.concat(gd)); if (k === 0) calStep(gd); continue; }
         if (!JM) continue;
@@ -2363,7 +2367,7 @@
           const dz = 0.03; lookYaw += (Math.abs(w.y) > dz ? w.y : 0) * 0.005; lookPitch += (Math.abs(w.x) > dz ? w.x : 0) * 0.005; continue;
         }
         peak = Math.max(peak, rate); accPeak = Math.max(accPeak, Math.hypot(a[0], a[1], a[2]));
-        if (jrecenter && jlp) { jcLevel(jlp); jrecenter = false; }
+        if (jrecenter && jlp) { jcLevel(jlp); jrecenter = false; jease = 80; }              // take the Joy-Con's real tip and lean now, and settle on it as the hand comes to rest
         // drift fix that never moves the axe: if the raw gyro holds steady for half a second, that reading IS its zero error
         const sw = jsw || (jsw = { n: 0, lo: g.slice(), hi: g.slice(), sum: [0, 0, 0] });
         for (let i = 0; i < 3; i++) { sw.lo[i] = Math.min(sw.lo[i], g[i]); sw.hi[i] = Math.max(sw.hi[i], g[i]); sw.sum[i] += g[i]; }
@@ -2392,7 +2396,7 @@
       if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
       if (jdev && active) {
         if (confirmRecal) { confirmRecal = false; startCal(); return; }
-        if (isAxe) { jrecenter = true; toast('Axe Joy-Con recentered  (tap twice quickly to redo its calibration)'); } else toast('Tap again quickly to redo the camera Joy-Con calibration');
+        if (isAxe) { jrecenter = true; toast('Axe matched to your Joy-Con  (tap twice quickly to redo its calibration)'); } else toast('Tap again quickly to redo the camera Joy-Con calibration');
         confirmRecal = true; setTimeout(() => { confirmRecal = false; }, 1500); return;
       }
       if (jdev && !jcal && !active && jbn >= 90) { startCal(); return; }
@@ -2431,6 +2435,12 @@
   fullAsk.addEventListener('click', e => { e.stopPropagation(); askFull(false); enterFull().catch(() => {}); });
   $('fullX').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); });
   $('fullX').addEventListener('click', e => { e.stopPropagation(); phoneFull(false); });
+  let jumpId = 0, jumpAt = 0;
+  function joyJump(isNew) {                                                            // A is down: keep saying so, with a number per press, so a lost packet can't lose the jump or leave it stuck
+    const now = performance.now(); padJump = now + 100;
+    if (isNew) { jumpId++; jumpLatch = true; } else if (now - jumpAt < 80) return;
+    jumpAt = now; netSend({ j: jumpId, n: ++netSeq });
+  }
   function stepSlot(d) { if (linked()) netSend({ s: d }); else selectSlot(((selected + d) % 9 + 9) % 9); }
   let netConn = null, netSeq = 0, netLastQ = '', netLastT = 0;
   function netSend(m) { if (netConn && netConn.open) netConn.send(m); }
@@ -2480,12 +2490,13 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0;   // unordered, so a late packet never holds up newer ones
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0;   // unordered, so a late packet never holds up newer ones
       c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
         else if (m.look) { yaw += m.look[0]; pitch = Math.max(-1.45, Math.min(1.45, pitch + m.look[1])); }
         else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
+        else if ('j' in m) { if (m.n > lastJ) { lastJ = m.n; if (m.j && m.j !== lastJump) { lastJump = m.j; jumpLatch = true; } padJump = m.j ? performance.now() + 250 : 0; } }
         else if (m.full) { if (m.n > lastFull) { lastFull = m.n; phoneFull(!fullOn); } }
         else if (m.s) selectSlot(((selected + m.s) % 9 + 9) % 9);
         else if (m.off) window.jcActive = false;
