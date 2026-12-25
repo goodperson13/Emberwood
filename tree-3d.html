@@ -2036,7 +2036,7 @@
     let mx = jv.x + window.jcMove.x, my = jv.y + window.jcMove.y;
     if (keys.KeyW || keys.ArrowUp) my += 1; if (keys.KeyS || keys.ArrowDown) my -= 1;
     if (keys.KeyD || keys.ArrowRight) mx += 1; if (keys.KeyA || keys.ArrowLeft) mx -= 1;
-    const mag = Math.min(1, Math.hypot(mx, my));
+    let mag = Math.min(1, Math.hypot(mx, my)); if (mag > 0.97) mag = 1;                 // rounding must not cost speed on the diagonals
     let wx = 0, wz = 0;
     if (mag > 0.02) {
       const spd = (5 + 5 * smooth(0.85, 1, mag) + (keys.ShiftLeft ? 5 : 0)) * mag * (hunger <= 0 ? 0.6 : 1), l = Math.hypot(mx, my);
@@ -2316,13 +2316,16 @@
       if (!linked()) { yaw += dYaw; pitch = Math.max(-1.45, Math.min(1.45, pitch + dPitch)); }
       netSend({ look: [Math.round(dYaw * 1e4) / 1e4, Math.round(dPitch * 1e4) / 1e4] });    // the phone turns by the same amount
     }
-    let mN = 0, mCx = 0, mCy = 0, mSent = '', mAt = 0;
+    let mN = 0, mCx = 0, mCy = 0, mSent = '', mAt = 0, mExt = [1000, 1000, 1000, 1000];   // how far the stick reaches right / left / up / down
     function moveStick(e) {                                                              // left stick: offset 5, centred on the first 30 readings
       const d0 = e.data.getUint8(5), d1 = e.data.getUint8(6), d2 = e.data.getUint8(7);
       const x = d0 | ((d1 & 0x0f) << 8), y = (d1 >> 4) | (d2 << 4);
       if (mN < 30) { mCx += x; mCy += y; mN++; if (mN === 30) { mCx /= 30; mCy /= 30; if (role === 'move') { setActive(true); jb.textContent = '🎮 Move: stick to walk'; toast('Move Joy-Con ready 🚶'); } } return; }
-      let nx = (x - mCx) / 1400, ny = (y - mCy) / 1400; const m = Math.hypot(nx, ny), k = m < 0.14 ? 0 : Math.min(1, (m - 0.14) / 0.86) / m;
-      nx = Math.round(nx * k * 50) / 50; ny = Math.round(ny * k * 50) / 50; window.jcMove.x = nx; window.jcMove.y = ny;
+      // a real stick reaches further one way than another, so learn its reach in each direction: pushed all the way means full speed whichever way that is
+      const dx = x - mCx, dy = y - mCy, ix = dx > 0 ? 0 : 1, iy = dy > 0 ? 2 : 3;
+      mExt[ix] = Math.min(1900, Math.max(mExt[ix], Math.abs(dx))); mExt[iy] = Math.min(1900, Math.max(mExt[iy], Math.abs(dy)));
+      let nx = dx / mExt[ix], ny = dy / mExt[iy]; const m = Math.hypot(nx, ny), k = m < 0.14 ? 0 : Math.min(1, (m - 0.14) / 0.78) / m;      // full from 92% of the way
+      nx = Math.round(nx * k * 100) / 100; ny = Math.round(ny * k * 100) / 100; window.jcMove.x = nx; window.jcMove.y = ny;
       const key = nx + ',' + ny, now = performance.now(); if (key !== mSent || now - mAt > 200) { mSent = key; mAt = now; netSend({ mv: [nx, ny], n: ++netSeq }); }
     }
     function onJoy(e) {
@@ -2386,7 +2389,7 @@
     let confirmRecal = false;
     jb.addEventListener('pointerdown', async e => {
       e.preventDefault(); e.stopPropagation(); audioInit();
-      if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
+      if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
       if (jdev && active) {
         if (confirmRecal) { confirmRecal = false; startCal(); return; }
         if (isAxe) { jrecenter = true; toast('Axe Joy-Con recentered  (tap twice quickly to redo its calibration)'); } else toast('Tap again quickly to redo the camera Joy-Con calibration');
@@ -2396,7 +2399,7 @@
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
         jdev = ds[0]; if (isAxe) window.jcPose = true; if (!jdev.opened) await jdev.open();
-        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jbacc = [0, 0, 0]; jb.textContent = isAxe ? '🎮 Hold still...' : '🎮 Leave the stick alone...';
+        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jbacc = [0, 0, 0]; jb.textContent = isAxe ? '🎮 Hold still...' : '🎮 Leave the stick alone...';
         await jsend(0x03, [0x30]); await jwait(120); await jsend(0x40, [0x01]); await jwait(120); await jsend(0x03, [0x30]);
       } catch (err) { if (isAxe) window.jcPose = false; jdev = null; jb.textContent = label; toast(label + ': ' + err.message); }
     });
