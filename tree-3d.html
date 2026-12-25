@@ -2308,6 +2308,50 @@
   //  JOY-CON (desktop Chrome/Edge, WebHID): one controller swings the axe, another one turns the camera
   // =====================================================================
   window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcLook = { x: 0, y: 0, until: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
+  // ---- rotation log: what the Joy-Con's sensors say next to what the axe is set to, so a wrong axe can be traced. It always records; the button only shows it
+  const joyLog = (() => {
+    const DEG = 180 / Math.PI, MAX_ROWS = 1200, MAX_RAW = 6000, rows = [], raw = [], v = new THREE.Vector3(), g = new THREE.Vector3(), g4 = new THREE.Quaternion(); let turn = 0, rowAt = 0, lostN = 0, fast = 0, box = null, out = null, phoneQ = null, phoneAt = 0, t0 = performance.now();
+    const n = (x, w) => (x >= 0 ? '+' : '') .concat(Math.round(x)).padStart(w || 5);
+    const lean = u => [Math.atan2(u.z, Math.hypot(u.x, u.y)) * DEG, Math.atan2(-u.x, u.y) * DEG];      // from which way is up as the Joy-Con itself feels it: how far it tips forward and leans right
+    const wrap = x => x - 360 * Math.round(x / 360), about = q => wrap(2 * Math.atan2(q.y, q.w) * DEG);                                  // turn about the vertical, + is to the left
+    const pose = q => { v.set(0, 1, 0).applyQuaternion(g4.copy(q).conjugate()); return lean(v).concat(about(q)); };
+    const time = () => ((performance.now() - t0) / 1000).toFixed(1).padStart(6), HEAD = '  time | JOY-CON tip lean turned | AXE tip lean turn | PHONE tip lean turn | speed';
+    const put = line => { rows.push(line); if (rows.length > MAX_ROWS) rows.shift(); if (box && box.style.display !== 'none') draw(); };
+    const draw = () => { out.textContent = HEAD + '\n' + rows.slice(-16).join('\n'); };
+    const text = () => 'Emberwood rotation log, version ' + VERSION + ', ' + new Date().toISOString() + '\nDegrees. tip: + forward, lean: + right, turn: + left. JOY-CON is straight from the sensors: tip and lean from gravity, turned = all turning added up since connecting.\n' + HEAD + '\n' + rows.join('\n') + '\n';
+    const b64 = a => btoa(String.fromCharCode(...a));
+    return {
+      reset() { turn = 0; raw.length = 0; phoneQ = null; },
+      note(m) { put(time() + ' | ** ' + m); },
+      phone(a) { phoneQ = new THREE.Quaternion(a[0], a[1], a[2], a[3]).normalize(); phoneAt = performance.now(); },
+      add(d, toGame, jg, jq, bias, speed, lost, scale) {
+        const now = performance.now(); lostN += lost; fast = Math.max(fast, speed);
+        for (let k = 0; k < 3; k++) { const o = 18 + k * 12; g.copy(toGame([0, 2, 4].map((i, j) => d.getInt16(o + i, true) * 0.07 - bias[j]))); turn += g.dot(v.copy(jg).normalize()) * 0.005; }
+        raw.push([Math.round(now - t0), new Uint8Array(d.buffer.slice(d.byteOffset, d.byteOffset + 48))]); if (raw.length > MAX_RAW) raw.shift();
+        if (now - rowAt < 200) return; rowAt = now;
+        const j = lean(toGame([12, 14, 16].map((o, i) => d.getInt16(o, true) * scale[i])).normalize()), a = pose(jq), p = phoneQ && now - phoneAt < 1000 ? pose(phoneQ) : null;
+        put(time() + ' |        ' + n(j[0]) + n(j[1]) + n(turn, 7) + ' |    ' + n(a[0]) + n(a[1]) + n(a[2]) + ' |      ' + (p ? n(p[0]) + n(p[1]) + n(p[2]) : '    -    -    -') + ' | ' + Math.round(fast) + (lostN ? '  lost ' + lostN : '')); fast = 0; lostN = 0;
+      },
+      toggle() {
+        if (!box) {
+          box = document.createElement('div'); box.id = 'joyLog';
+          box.style.cssText = 'display:none;position:fixed;right:14px;bottom:14px;z-index:60;padding:10px 12px;border-radius:12px;background:rgba(8,12,10,.88);border:1px solid rgba(255,255,255,.25);color:#dfe;max-width:calc(100vw - 28px);overflow:auto';
+          out = document.createElement('pre'); out.style.cssText = 'margin:0 0 8px;font:11px/1.35 ui-monospace,Menlo,monospace;min-height:23em;user-select:text;-webkit-user-select:text'; box.appendChild(out);
+          const ver = document.createElement('span'); ver.textContent = 'Version ' + VERSION; ver.style.cssText = 'font:11px system-ui;opacity:.7';
+          const add = (t, f) => { const b = document.createElement('button'); b.textContent = t; b.style.cssText = 'margin-right:8px;padding:6px 12px;border-radius:8px;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.12);color:#fff;font:600 12px system-ui;cursor:pointer'; b.addEventListener('click', () => { b.blur(); f(); }); box.appendChild(b); };
+          add('Save file', () => {                                                             // the file also holds the raw sensor readings of the last 90 seconds, so the same movements can be played back
+            const a = document.createElement('a'), url = URL.createObjectURL(new Blob([text() + '\nRAW (ms, report)\n' + raw.map(x => x[0] + ' ' + b64(x[1])).join('\n') + '\n'], { type: 'text/plain' }));
+            a.href = url; a.download = 'joycon-log.txt'; a.click(); setTimeout(() => URL.revokeObjectURL(url), 10000); toast('Saved joycon-log.txt in your downloads');
+          });
+          add('Copy', () => { const t = text(); (navigator.clipboard ? navigator.clipboard.writeText(t) : Promise.reject()).then(() => toast('Log copied'), () => toast('Copying was blocked: use Save file')); });
+          add('Mark: axe is wrong now', () => this.note('MARKED WRONG'));
+          add('Close', () => this.toggle()); box.appendChild(ver);
+          ['pointerdown', 'mousedown', 'click', 'wheel'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation())); document.body.appendChild(box);
+        }
+        const show = box.style.display === 'none'; box.style.display = show ? 'block' : 'none'; if (show) draw();
+      },
+    };
+  })();
   function createJoy(role, label) {
     const isAxe = role === 'axe';
     const jb = document.createElement('div'); jb.textContent = label;
@@ -2349,7 +2393,7 @@
     }
     // camera Joy-Con: its analog stick turns the view (12-bit values packed into 3 bytes; right stick at offset 8, left at 5 once the report ID is dropped)
     let sCx = 0, sCy = 0, sN = 0, sT = 0;
-    let jtick = 0, jstep = 0, jsteps = {}, jlo = [1e9, 1e9, 1e9], jhi = [-1e9, -1e9, -1e9];
+    let jtick = 0, jstep = 0, jsteps = {}, jcw = null, jlo = [1e9, 1e9, 1e9], jhi = [-1e9, -1e9, -1e9];
     function camStick(e) {
       const off = jdev && jdev.productId === 0x2006 ? 5 : 8, d0 = e.data.getUint8(off), d1 = e.data.getUint8(off + 1), d2 = e.data.getUint8(off + 2);
       const x = d0 | ((d1 & 0x0f) << 8), y = (d1 >> 4) | (d2 << 4);
@@ -2385,7 +2429,7 @@
         if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
         if (pressed & 0x40) stepSlot(1);
         const shared = e.data.getUint8(3); if (shared & ~(jdev.prevShared || 0) & 0x02) sendFull(); jdev.prevShared = shared;   // + = fullscreen on / off on the linked phone
-        if (pressed & 0x80) { zrAt = performance.now(); if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
+        if (pressed & 0x80) { zrAt = performance.now(); joyLog.note('ZR pressed'); if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
         else if (btn & 0x80 && zrAt && performance.now() - zrAt > AHEAD_MS) { zrAt = 0; if (window.jcRecenterAxe) window.jcRecenterAxe(true); }
       }
       if (isLeft && role !== 'cam') moveStick(e);                                        // left stick walks, whether or not this Joy-Con also swings the axe
@@ -2404,8 +2448,10 @@
           for (let i = 0; i < 3; i++) { jbias[i] += g[i]; jlo[i] = Math.min(jlo[i], g[i]); jhi[i] = Math.max(jhi[i], g[i]); } jbn += 1 / 3;
           if (jbn >= 90) {
             jbias = jbias.map(v => v / 270);
-            if ([0, 1, 2].some(i => jhi[i] - jlo[i] > 8 || Math.abs(jbias[i]) > STILL)) { jbias = gZero ? gZero.slice() : [0, 0, 0]; jodd = gZero ? 0 : 4; }      // it was being moved: start from the factory's zero, or take the first one measured below
-            jstep = +Object.keys(jsteps).sort((x, y) => jsteps[y] - jsteps[x])[0] || 0;
+            if ([0, 1, 2].some(i => jhi[i] - jlo[i] > 8 || Math.abs(jbias[i]) > STILL)) { const seen = jbias, z = gZero || [0, 0, 0], held = [0, 1, 2].every(i => jhi[i] - jlo[i] < 60 && Math.abs(seen[i] - z[i]) < 5); jbias = z.map((v, i) => held ? (v + seen[i]) / 2 : v); jodd = gZero ? 0 : 4; }      // it was being moved: start from the factory's zero, or take the first one measured below
+            const usual = Object.keys(jsteps).sort((x, y) => jsteps[y] - jsteps[x])[0], all = Object.values(jsteps).reduce((x, y) => x + y, 0);
+            jstep = usual && jsteps[usual] > all * 0.8 ? +usual : 0;                       // only trust the numbering when it is regular, or it would add turns that never happened
+            joyLog.note('connected: ' + (jdev.productId === 0x2007 ? 'right' : 'left') + ' Joy-Con, sensor settings ' + (gZero ? (calUser ? 'from the owner' : 'from the factory') : 'usual values') + ', zero ' + jbias.map(v => v.toFixed(2)).join(' ') + ', step ' + jstep + ' ' + JSON.stringify(jsteps));
             jcLevel(true); setActive(true); jb.textContent = '🎮 Axe: swing to chop'; toast(label + ' ready: the axe follows it 🪓');
           }
           continue;
@@ -2421,24 +2467,35 @@
           const mean = sw.sum.map(v => v / sw.n); jsw = null;
           if (mean.every(v => Math.abs(v) < STILL)) { if (mean.every((v, i) => Math.abs(v - jbias[i]) < 1.5)) { jbias = jbias.map((v, i) => v + (mean[i] - v) * 0.5); jodd = 0; } else if (++jodd >= 5) { jbias = mean; jodd = 0; } }
         }
+        // a hand is never that still, but over two calm seconds its trembling cancels out, and what is left is the gyro's zero error. Without this the axe would slowly turn by itself
+        const cw = jcw || (jcw = { n: 0, lo: g.slice(), hi: g.slice(), sum: [0, 0, 0] });
+        for (let i = 0; i < 3; i++) { cw.lo[i] = Math.min(cw.lo[i], g[i]); cw.hi[i] = Math.max(cw.hi[i], g[i]); cw.sum[i] += g[i]; }
+        if ([0, 1, 2].some(i => cw.hi[i] - cw.lo[i] > 60)) jcw = null;
+        else if (++cw.n >= 400) { const mean = cw.sum.map(v => v / cw.n); jcw = null; if (mean.every((v, i) => Math.abs(v) < STILL && Math.abs(v - jbias[i]) < 4)) jbias = jbias.map((v, i) => v + (mean[i] - v) * 0.4); }
         const dt = 0.005 * (k === 0 ? 1 + 3 * lost : 1), ang = w.length() * dt;          // a lost report: assume it kept turning like this
         if (ang > 1e-9) { jdq.setFromAxisAngle(_jv.copy(w).normalize(), ang); jq.multiply(jdq).normalize(); jg.applyQuaternion(jdq.conjugate()); }
         // smoothed gravity, turned along with the Joy-Con so it doesn't trail behind the hand. The force of a swing is not gravity, so it is left out
         const near = Math.abs(am - 1); if (near < 0.25) jg.lerp(toGame(a), 0.08 * (1 - near / 0.25) * Math.min(1, 60 / Math.max(rate, 1)));
         const calm = rate < 80 && near < 0.12;
-        if (jrecenter && (calm || ++jwaited > 160)) { jcLevel(jrecenter === 2); jrecenter = 0; jease = 80; }       // wait for a calm moment (0.8 s at most): a hand that shakes or swings hides which way is down
+        if (jrecenter && (calm || ++jwaited > 160)) { const was = jq.clone(), by = jrecenter === 2 ? 'SET STRAIGHT AHEAD' : 'recentered'; jcLevel(jrecenter === 2); jrecenter = 0; jease = 80; joyLog.note(by + ': moved the axe ' + (was.angleTo(jq) * DEG).toFixed(1) + '°'); }       // wait for a calm moment (0.8 s at most): a hand that shakes or swings hides which way is down
         // gravity keeps the tip and lean true: quickly after a fast swing or a recenter, or when they are clearly off, gently the rest of the time. The turn is never touched
         if (rate > 250) jease = 80;
         if (calm || (jease > 0 && rate < 150 && near < 0.2)) {
           _jm.copy(jg).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);
-          jdq.set(0, 0, 0, 1).slerp(jtq, jease > 0 ? (calm ? 0.06 : 0.03) : 0.004 + 0.03 * Math.min(1, _jm.angleTo(UP) * DEG / 20)); jq.premultiply(jdq).normalize(); if (jease > 0) jease--;
+          const off = _jm.angleTo(UP) * DEG, pull = 0.004 + 0.03 * Math.min(1, off / 20);
+          if (jease === 0 && rate < 40 && off > 1e-4 && off < 6) {                          // gravity having to pull the same way all the time means the gyro's zero is off
+            _jv.crossVectors(_jm, UP).normalize().multiplyScalar(-off * pull / 0.005 * 0.0008).applyQuaternion(jdq.copy(jq).conjugate());
+            const raw = jdev.productId === 0x2007 ? [_jv.y, _jv.x, -_jv.z] : [_jv.y, -_jv.x, _jv.z]; jbias = jbias.map((v, i) => Math.max(-STILL, Math.min(STILL, v + raw[i])));
+          }
+          jdq.set(0, 0, 0, 1).slerp(jtq, jease > 0 ? (calm ? 0.06 : 0.03) : pull); jq.premultiply(jdq).normalize(); if (jease > 0) jease--;
         }
       }
       if (!active) return;
+      joyLog.add(e.data, toGame, jg, jq, jbias, peak, lost, aScale);
       window.jcQ.copy(jq);
       netAxe(window.jcQ);
       const now = performance.now();
-      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; atkLatch = true; netSend({ b: 'atk' }); }
+      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; atkLatch = true; netSend({ b: 'atk' }); joyLog.note('swing, ' + Math.round(peak) + '°/s'); }
     }
     let holdT = 0;
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => jb.addEventListener(ev, () => clearTimeout(holdT)));
@@ -2446,17 +2503,17 @@
       e.preventDefault(); e.stopPropagation(); audioInit();
       if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
       if (jdev && active) {                                                              // the same as ZR, also when kept pressed
-        window.jcRecenterAxe(); clearTimeout(holdT); holdT = setTimeout(() => window.jcRecenterAxe(true), AHEAD_MS); return;
+        joyLog.note('Axe button clicked'); window.jcRecenterAxe(); clearTimeout(holdT); holdT = setTimeout(() => window.jcRecenterAxe(true), AHEAD_MS); return;
       }
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
         jdev = ds[0]; if (isAxe) window.jcPose = true; if (!jdev.opened) await jdev.open();
-        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jg = jsw = null; jodd = 0; jstep = 0; jsteps = {}; jlo = [1e9, 1e9, 1e9]; jhi = [-1e9, -1e9, -1e9]; aScale = [ACC_G, ACC_G, ACC_G]; gScale = [GYRO_DPS, GYRO_DPS, GYRO_DPS]; gZero = null; calUser = false; jb.textContent = isAxe ? '🎮 Connecting...' : '🎮 Leave the stick alone...';
+        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jg = jsw = jcw = null; joyLog.reset(); jodd = 0; jstep = 0; jsteps = {}; jlo = [1e9, 1e9, 1e9]; jhi = [-1e9, -1e9, -1e9]; aScale = [ACC_G, ACC_G, ACC_G]; gScale = [GYRO_DPS, GYRO_DPS, GYRO_DPS]; gZero = null; calUser = false; jb.textContent = isAxe ? '🎮 Connecting...' : '🎮 Leave the stick alone...';
         if (isAxe) for (const [lo, hi, len] of [[0x20, 0x60, 24], [0x26, 0x80, 26]]) { await jsend(0x10, [lo, hi, 0, 0, len]); await jwait(80); }      // ask for its own sensor measurements (reading only)
         await jsend(0x03, [0x30]); await jwait(120); await jsend(0x40, [0x01]); await jwait(120); await jsend(0x03, [0x30]);
       } catch (err) { if (isAxe) window.jcPose = false; jdev = null; jb.textContent = label; toast(label + ': ' + err.message); }
     });
-    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; netSend({ mv: [0, 0], n: ++netSeq }); netSend({ cam: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
+    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { joyLog.note(role + ' Joy-Con disconnected'); jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; netSend({ mv: [0, 0], n: ++netSeq }); netSend({ cam: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
   }
   if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con'); createJoy('cam', '🎮 Camera Joy-Con (stick)'); createJoy('move', '🎮 Move Joy-Con (left)'); }
 
@@ -2536,12 +2593,12 @@
     netPeer.on('connection', c => {
       let verOk = false;
       c.on('open', () => {
-        netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; ctrlSay("📱 You're playing on your phone"); toast('Phone linked 📱');
+        netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; ctrlSay("📱 You're playing on your phone"); toast('Phone linked 📱'); joyLog.note('phone linked');
         [100, 800, 2000].forEach(ms => setTimeout(() => { if (netConn === c && !verOk) netSend({ ver: VERSION }); }, ms));
         setTimeout(() => { if (netConn === c && !verOk) ctrlSay(OUTDATED); }, 4000);
       });
-      c.on('data', m => { if (m && m.ver) { verOk = true; if (m.ver !== VERSION) ctrlSay(OUTDATED); } });
-      c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 Phone disconnected. Tap Receive on it and type ' + code); toast('Phone disconnected'); } });
+      c.on('data', m => { if (m && m.ax) joyLog.phone(m.ax); if (m && m.ver) { verOk = true; if (m.ver !== VERSION) { ctrlSay(OUTDATED); joyLog.note('the phone has another version: ' + m.ver); } } });
+      c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 Phone disconnected. Tap Receive on it and type ' + code); toast('Phone disconnected'); joyLog.note('phone disconnected'); } });
     });
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
@@ -2578,10 +2635,11 @@
         else if (m.b === 'atk') atkLatch = true;
         else if (m.b === 'bp') toggleBP();
       });
-      c.on('close', () => fail('The computer disconnected'));
+      const tell = setInterval(() => { if (c.open && window.jcActive) c.send({ ax: jcDisp.toArray().map(v => Math.round(v * 1000) / 1000) }); }, 250);      // what this screen really draws, for the computer's rotation log
+      c.on('close', () => { clearInterval(tell); fail('The computer disconnected'); });
     });
   }
-  if ('hid' in navigator) netButton('📡 Send to phone', netHost);
+  if ('hid' in navigator) { netButton('📡 Send to phone', netHost); if (document.body.classList.contains('pc')) netButton('📈 Joy-Con log', () => joyLog.toggle()); }
   if ('ontouchstart' in window || !('hid' in navigator)) netButton('📱 Receive from computer', netJoin);
 
   // =====================================================================
