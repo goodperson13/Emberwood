@@ -2323,24 +2323,18 @@
     const jsend = (sub, args) => jdev.sendReport(0x01, new Uint8Array([jcount++ & 0x0f, ...RUMBLE_OFF, sub, ...args]));
     const setActive = v => { active = v; if (isAxe) { window.jcActive = v; if (!v) netSend({ off: 1 }); } };
     const UP = new THREE.Vector3(0, 1, 0);
-    // Tip and lean always come from gravity. The turn can't: the gyroscope only follows it, and that slowly goes off with every swing. jsure is how far off the turn may be by now, in degrees.
-    // Recentering therefore pulls the turn towards 'buttons facing you' by as much as the gyroscope can't be trusted, and leaves a turn it is sure of alone.
-    let jg = null, jsure = 60, jsw = null, jodd = 0, jease = 0, zrAt = 0, lastMatch = -1e9, swings = []; const lastPose = new THREE.Quaternion();
-    const jtq = new THREE.Quaternion(), DEG = 180 / Math.PI;
-    function turnOff() {                                                                 // how far the axe is turned away from 'buttons facing you', in degrees. Tip and lean don't come into it
-      _jm.copy(UP).applyQuaternion(jdq.copy(jq).conjugate()); if (_jm.y < -0.4) return 0;  // nearly upside down says nothing about the turn
-      jtq.setFromUnitVectors(_jm, UP).multiply(jdq); const off = 2 * Math.atan2(jtq.y, jtq.w) * DEG; return off - 360 * Math.round(off / 360);
-    }
+    // Recentering puts the axe where the Joy-Con really is. Gravity shows the tip and lean; the turn is the one the gyroscope has followed, and is always kept, because going back to
+    // 'straight ahead' would be going back to where it started. Only keeping ZR (or the button) pressed for 1.5 s sets it straight ahead, for when the turn has drifted.
+    let jg = null, jsw = null, jodd = 0, jease = 0, zrAt = 0;
+    const jtq = new THREE.Quaternion(), DEG = 180 / Math.PI, AHEAD_MS = 1500;
     function jcLevel(ahead) {
-      _jm.copy(jg).normalize().applyQuaternion(jq); jq.premultiply(jtq.setFromUnitVectors(_jm, UP)).normalize();
-      const off = turnOff(), k = ahead || jsure > 30 ? 1 : Math.abs(off) > 45 && jsure < 20 ? 0 : jsure * jsure / (jsure * jsure + 400);
-      jq.premultiply(jtq.setFromAxisAngle(UP, off * k / DEG)).normalize(); jsure = k === 1 ? 10 : jsure * Math.sqrt(1 - k);
+      if (ahead) jq.setFromUnitVectors(_jm.copy(jg).normalize(), UP);
+      else { _jm.copy(jg).normalize().applyQuaternion(jq); jq.premultiply(jtq.setFromUnitVectors(_jm, UP)).normalize(); }
       window.jcQ.copy(jq);
     }
-    if (isAxe) window.jcRecenterAxe = ahead => {                                       // ZR or a click: match the Joy-Con. Kept pressed, or pressed again right away without moving: also call where it points now 'straight ahead'
+    if (isAxe) window.jcRecenterAxe = ahead => {
       if (!active) { toast('Connect the axe Joy-Con first'); return; }
-      const now = performance.now(); if (now - lastMatch < 2000 && jq.angleTo(lastPose) < 0.35) ahead = true; lastMatch = ahead ? -1e9 : now; lastPose.copy(jq);
-      jrecenter = ahead ? 2 : 1; jwaited = 0; toast(ahead ? 'Axe set straight ahead' : 'Axe matched to your Joy-Con  (press again: straight ahead)');
+      jrecenter = ahead ? 2 : 1; jwaited = 0; toast(ahead ? 'Axe set straight ahead' : 'Axe matched to your Joy-Con');
     };
     // Every Joy-Con is measured in the factory (or by its owner on a Switch) and remembers how strong its own sensors read. Same places and sums as Linux's hid-nintendo.c.
     let aScale = [ACC_G, ACC_G, ACC_G], gScale = [GYRO_DPS, GYRO_DPS, GYRO_DPS], gZero = null, calUser = false;
@@ -2392,7 +2386,7 @@
         if (pressed & 0x40) stepSlot(1);
         const shared = e.data.getUint8(3); if (shared & ~(jdev.prevShared || 0) & 0x02) sendFull(); jdev.prevShared = shared;   // + = fullscreen on / off on the linked phone
         if (pressed & 0x80) { zrAt = performance.now(); if (window.jcRecenterAxe) window.jcRecenterAxe(); else toast('Connect the axe Joy-Con first'); }
-        else if (btn & 0x80 && zrAt && performance.now() - zrAt > 700) { zrAt = 0; if (window.jcRecenterAxe) window.jcRecenterAxe(true); }
+        else if (btn & 0x80 && zrAt && performance.now() - zrAt > AHEAD_MS) { zrAt = 0; if (window.jcRecenterAxe) window.jcRecenterAxe(true); }
       }
       if (isLeft && role !== 'cam') moveStick(e);                                        // left stick walks, whether or not this Joy-Con also swings the axe
       if (role === 'move') { if (!isLeft) jb.textContent = '🎮 Pick the LEFT Joy-Con'; return; }
@@ -2412,7 +2406,7 @@
             jbias = jbias.map(v => v / 270);
             if ([0, 1, 2].some(i => jhi[i] - jlo[i] > 8 || Math.abs(jbias[i]) > STILL)) { jbias = gZero ? gZero.slice() : [0, 0, 0]; jodd = gZero ? 0 : 4; }      // it was being moved: start from the factory's zero, or take the first one measured below
             jstep = +Object.keys(jsteps).sort((x, y) => jsteps[y] - jsteps[x])[0] || 0;
-            jq.set(0, 0, 0, 1); jsure = 60; jcLevel(true); jsure = 60; setActive(true); jb.textContent = '🎮 Axe: swing to chop'; toast(label + ' ready: the axe follows it 🪓');
+            jcLevel(true); setActive(true); jb.textContent = '🎮 Axe: swing to chop'; toast(label + ' ready: the axe follows it 🪓');
           }
           continue;
         }
@@ -2429,14 +2423,12 @@
         }
         const dt = 0.005 * (k === 0 ? 1 + 3 * lost : 1), ang = w.length() * dt;          // a lost report: assume it kept turning like this
         if (ang > 1e-9) { jdq.setFromAxisAngle(_jv.copy(w).normalize(), ang); jq.multiply(jdq).normalize(); jg.applyQuaternion(jdq.conjugate()); }
-        jg.lerp(toGame(a), 0.08);                                                       // smoothed gravity, turned along with the Joy-Con so it doesn't trail behind the hand
-        jsure = Math.min(60, jsure + ang * DEG * 0.01 + 0.0003 + (rg.some(v => Math.abs(v) > 32000) ? 1 : 0) + (k === 0 ? lost * rate * 0.002 : 0));
-        const near = Math.abs(am - 1), calm = rate < 80 && near < 0.12;
+        // smoothed gravity, turned along with the Joy-Con so it doesn't trail behind the hand. The force of a swing is not gravity, so it is left out
+        const near = Math.abs(am - 1); if (near < 0.25) jg.lerp(toGame(a), 0.08 * (1 - near / 0.25) * Math.min(1, 60 / Math.max(rate, 1)));
+        const calm = rate < 80 && near < 0.12;
         if (jrecenter && (calm || ++jwaited > 160)) { jcLevel(jrecenter === 2); jrecenter = 0; jease = 80; }       // wait for a calm moment (0.8 s at most): a hand that shakes or swings hides which way is down
         // gravity keeps the tip and lean true: quickly after a fast swing or a recenter, or when they are clearly off, gently the rest of the time. The turn is never touched
         if (rate > 250) jease = 80;
-        // swinging a lot (two swings within 5 s): keep recentering the turn as well, bit by bit, so it never jumps and never tips the axe upright
-        if (swings.length > 1 && performance.now() - swings[0] < 5000) { jq.premultiply(jtq.setFromAxisAngle(UP, turnOff() * 0.006 / DEG)).normalize(); jsure = Math.max(10, jsure - 0.05); }
         if (calm || (jease > 0 && rate < 150 && near < 0.2)) {
           _jm.copy(jg).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);
           jdq.set(0, 0, 0, 1).slerp(jtq, jease > 0 ? (calm ? 0.06 : 0.03) : 0.004 + 0.03 * Math.min(1, _jm.angleTo(UP) * DEG / 20)); jq.premultiply(jdq).normalize(); if (jease > 0) jease--;
@@ -2446,7 +2438,7 @@
       window.jcQ.copy(jq);
       netAxe(window.jcQ);
       const now = performance.now();
-      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; swings = [...swings.slice(-1), now]; atkLatch = true; netSend({ b: 'atk' }); }
+      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; atkLatch = true; netSend({ b: 'atk' }); }
     }
     let holdT = 0;
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => jb.addEventListener(ev, () => clearTimeout(holdT)));
@@ -2454,7 +2446,7 @@
       e.preventDefault(); e.stopPropagation(); audioInit();
       if (jdev && active && !isAxe) { sN = 0; sCx = sCy = 0; mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; window.jcMove.x = window.jcMove.y = 0; jb.textContent = '🎮 Hold stick still...'; toast('Leave the stick alone for a moment'); return; }
       if (jdev && active) {                                                              // the same as ZR, also when kept pressed
-        window.jcRecenterAxe(); clearTimeout(holdT); holdT = setTimeout(() => window.jcRecenterAxe(true), 700); return;
+        window.jcRecenterAxe(); clearTimeout(holdT); holdT = setTimeout(() => window.jcRecenterAxe(true), AHEAD_MS); return;
       }
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
