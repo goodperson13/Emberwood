@@ -87,6 +87,7 @@
   .bpRow button:disabled { background: rgba(255,255,255,.15); color: rgba(255,255,255,.4); cursor: default; }
   #clock { position: fixed; left: max(14px, env(safe-area-inset-left)); top: calc(max(14px, env(safe-area-inset-top)) + 48px); color: #fff; font: 600 12px system-ui; background: rgba(12,18,14,.55); padding: 3px 8px; border-radius: 10px; pointer-events: none; }
   body.pc #joy, body.pc #jump, body.pc #atk, body.pc #act { display: none; }
+  body.pc #hunger { display: none !important; }   /* hunger is for the phone only */
   body.pc #cross { opacity: .9; }
   #hint { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); color: #fff; font-size: 12px; background: rgba(0,0,0,.4); padding: 6px 12px; border-radius: 12px; transition: opacity 1s; pointer-events: none; white-space: normal; width: max-content; max-width: 84vw; text-align: center; line-height: 1.35; }
   #linkBtns { position: fixed; left: max(14px, env(safe-area-inset-left)); top: calc(max(14px, env(safe-area-inset-top)) + 200px); display: flex; flex-direction: column; align-items: flex-start; gap: 7px; z-index: 30; pointer-events: none; }
@@ -150,7 +151,7 @@
 </div>
 <div id="regrow">🌱 Regrow tree</div>
 <div id="itemName"></div><div id="invBtn">🎒</div><div id="bp"><div id="bpCard"><h2><span>🎒 Blueprints</span><span id="bpX">✕</span></h2><p class="sub">Craft things from what you collect. Crafted items go to hotbar slot 5 — select it and press ACTION to place.</p><div id="bpList"></div><div id="newGame" style="margin-top:14px;padding:10px;text-align:center;border-radius:10px;background:rgba(255,255,255,.08);color:#ffb4a8;font-size:13px">🗑 New game (erases your save)</div></div></div><div id="toast"></div><div id="clock"></div><div id="cheatRow"><div id="cheat">Cheat</div></div>
-<div id="linkBtns"></div><div id="ctrlNote">📱 You're playing on your phone<small>This computer only sends your Joy-Cons. Its own game is paused.</small></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
+<div id="linkBtns"></div><div id="ctrlNote"><span id="ctrlMsg"></span><small>This computer only sends your Joy-Cons. Its own game is paused.</small></div><div id="fullX">✕</div><div id="fullAsk">Tap to go fullscreen</div>
 <div id="mute">🔇</div>
 <div id="hint">Joystick: walk · Drag screen: look · JUMP · tap a hotbar slot, then ATTACK to chop · chop the grass 🌾 to clear a spot · chop the fallen tree for logs 🪵 and leaf piles 🍃 · COLLECT rocks 🪨 and leaf piles 🍃 · 🎒 craft a campfire (10 rocks + 3 logs), place it from slot 5 · next to it: hold 🍃 → ADD leaves, then hold 🪨 → SPARK (2 rocks) · keep adding leaves to feed the flame</div>
 
@@ -2010,9 +2011,9 @@
   let vy = 0, grounded = false, thrust = 0, minThrust = 0, wasHeld = false, jumpBuf = 0, coyote = 0, dip = 0;
   const clock = new THREE.Clock();
   let frames = 0, acc = 0;
-  // Linked to a phone, this computer is only the controller: the game here stands still (hunger, day and night, fires, walking, chopping) and just the axe is drawn, following the Joy-Con.
+  // Sending to a phone, this computer is only the controller: the game here stands still (hunger, day and night, fires, walking, chopping) and just the axe is drawn, following the Joy-Con.
   let ctrlOn = false;
-  const linked = () => !!(netConn && netConn.open);
+  const linked = () => netHosting;                                                         // from "Send to phone" until it is stopped, so also while waiting for the phone or after it drops out
   function controllerFrame(dt) {
     jumpLatch = actLatch = atkLatch = atkHeld = false;                                   // presses belong to the phone
     toastT -= dt; if (toastT < 0) toastEl.style.opacity = 0;
@@ -2202,7 +2203,7 @@
   document.body.appendChild(hungerEl);
   const hungerFill = hungerEl.querySelector('#hungerFill'); let hungerWarn = 0;
   function updateFood(dt, t) {
-    hunger = Math.max(0, hunger - dt * 100 / 540);
+    hunger = document.body.classList.contains('pc') ? 100 : Math.max(0, hunger - dt * 100 / 540);      // a computer never gets hungry: that belongs to the phone
     hungerFill.style.width = hunger + '%'; hungerFill.style.background = hunger > 50 ? '#7ed957' : hunger > 22 ? '#ffc247' : '#ff5a4a';
     if (hunger < 22 && hungerWarn < 1) { hungerWarn = 1; toast("You're getting hungry 🍖 — find berries or apples"); }
     if (hunger <= 0 && hungerWarn < 2) { hungerWarn = 2; toast("You're starving! You move slower 😖"); }
@@ -2447,19 +2448,22 @@
     b.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); audioInit(); });
     b.addEventListener('click', e => { e.stopPropagation(); onTap(b); });
   }
-  let netPeer = null;
-  function netDrop(b, label, why) { if (netPeer) netPeer.destroy(); netPeer = null; netConn = null; b.textContent = label; if (why) toast(why); }
+  let netPeer = null, netHosting = false;
+  const ctrlSay = m => { $('ctrlMsg').textContent = m; };
+  function netDrop(b, label, why) { if (netPeer) netPeer.destroy(); netPeer = null; netConn = null; netHosting = false; b.textContent = label; if (why) toast(why); }
   async function netHost(b) {                                                          // on the computer: show a code and wait for the phone
-    if (linked()) { netDrop(b, '📡 Send to phone', 'Phone link off — this game carries on'); return; }
-    if (netPeer) { toast(b.textContent); return; }
+    if (netHosting) { netDrop(b, '📡 Send to phone', 'Phone link off — this game carries on'); return; }
+    if (netPeer) { toast('This device is already receiving'); return; }
+    netHosting = true; ctrlSay('📡 Getting a code...');
     const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789', code = Array.from({ length: 5 }, () => abc[Math.floor(Math.random() * abc.length)]).join('');
     b.textContent = '📡 Starting...';
     try { await netLoad(); } catch (err) { netDrop(b, '📡 Send to phone', err.message); return; }
+    if (!netHosting) return;                                                             // stopped while the library was loading
     netPeer = new window.Peer('tree3d-' + code);
-    netPeer.on('open', () => { b.textContent = '📡 Code: ' + code; toast('On your phone, tap Receive and type ' + code); });
+    netPeer.on('open', () => { b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 On your phone, tap Receive and type ' + code); });
     netPeer.on('connection', c => {
-      c.on('open', () => { netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; toast('Phone linked 📱'); });
-      c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code; toast('Phone disconnected'); } });
+      c.on('open', () => { netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; ctrlSay("📱 You're playing on your phone"); toast('Phone linked 📱'); });
+      c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 Phone disconnected. Tap Receive on it and type ' + code); toast('Phone disconnected'); } });
     });
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
