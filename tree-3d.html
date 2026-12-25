@@ -139,7 +139,7 @@
 <body>
 <div id="panel">
   <div id="row"><span id="title">Graphics</span><span id="level">Hyper Realistic</span></div>
-  <div id="stats"><span id="info"></span><span id="auto" title="Automatically lowers resolution / grass if the frame rate drops below 60">Auto 60: off</span><span id="fps"></span></div>
+  <div id="stats"><span id="info"></span><span id="auto" title="Automatically lowers resolution, grass and shadows to hold 60 or 30 frames per second">Auto: off</span><span id="fps"></span></div>
 </div>
 <div id="joy"><div id="knob"></div></div>
 <div id="jump">JUMP</div>
@@ -777,11 +777,14 @@
 
   // ---------- apply quality ----------
   let current = -1, pCount = 0, onLevelBuilt = null;
-  let perfPending = null, perfLvl = 0, perfScale = 1, grassDensity = 1, autoPerf = false, holdoff = 3, goodWin = 0;   // adaptive quality (targets 60 FPS)
+  let perfPending = null, perfLvl = 0, perfScale = 1, grassDensity = 1, autoFps = 0, holdoff = 3, goodWin = 0, goodNeed = 8, raisedAt = -99;   // adaptive quality: autoFps = 0 (off), 30 or 60 frames per second to hold
+  const PERF_MAX = 10;
   function setPerf(l) {
-    perfLvl = Math.max(0, Math.min(8, l));
-    perfScale = Math.max(0.6, 1 - 0.05 * perfLvl);
-    grassDensity = Math.max(0.35, 1 - 0.08 * perfLvl);
+    perfLvl = Math.max(0, Math.min(PERF_MAX, l));
+    perfScale = 1 - 0.05 * perfLvl;
+    grassDensity = 1 - 0.08 * perfLvl;
+    const sh = Math.min(LEVELS[Math.max(current, 0)].shadow, renderer.capabilities.maxTextureSize) >> (perfLvl < 3 ? 0 : perfLvl < 6 ? 1 : 2);      // shadows: full, half, then quarter size
+    if (sh && sun.shadow.mapSize.x !== sh) { sun.shadow.mapSize.set(sh, sh); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } renderer.shadowMap.needsUpdate = true; }
     setResolution();
   }
   const $ = id => document.getElementById(id);
@@ -789,7 +792,7 @@
     const L = LEVELS[Math.max(current, 0)], dpr = window.devicePixelRatio || 1;
     const cvEl = renderer.domElement, w = Math.max(2, cvEl.clientWidth || window.innerWidth), h = Math.max(2, cvEl.clientHeight || window.innerHeight);
     const cap = 1080 / Math.min(w, h);            // short side of the render is at most 1080 px (1920x1080 in landscape)
-    const pr = Math.max(0.4, (L.pr === 'native' ? Math.min(dpr, cap) : Math.min(dpr, L.pr, cap)) * perfScale);   // top level = the screen's own pixels, but never more than 1080p; scaled down only if it can't hold 60 FPS
+    const pr = Math.max(0.4, (L.pr === 'native' ? Math.min(dpr, cap) : Math.min(dpr, L.pr, cap)) * perfScale);   // top level = the screen's own pixels, but never more than 1080p; scaled down only if it can't hold the chosen frame rate
     renderer.setPixelRatio(pr);
     renderer.setSize(w, h, false);                // the canvas is pinned to the whole screen by CSS; only the pixel buffer is sized here
     camera.aspect = w / h; camera.updateProjectionMatrix();
@@ -915,7 +918,15 @@
     $('hint').innerHTML = 'WASD move · Shift run · Space jump · click to capture mouse, then move to look · left click / F chop · 1-5 or scroll = hotbar · E action · M sound · Esc frees the mouse';
   }
   setTimeout(() => { $('hint').style.opacity = 0; }, 9000);
-  $('auto').addEventListener('click', () => { autoPerf = !autoPerf; $('auto').textContent = 'Auto 60: ' + (autoPerf ? 'on' : 'off'); if (!autoPerf) setPerf(0); goodWin = 0; holdoff = 2; });
+  // tap to go round: off, 60, 30. Phones start on Auto 30; the choice and the detail it settled on are remembered
+  function setAuto(f, lvl) {
+    autoFps = f; $('auto').textContent = f ? 'Auto ' + f : 'Auto: off'; setPerf(f ? lvl : 0); goodWin = 0; goodNeed = 8; raisedAt = -99; holdoff = 2;
+  }
+  const saveAuto = () => { try { localStorage.setItem('tree3d-auto', JSON.stringify([autoFps, perfLvl])); } catch (err) {} };
+  $('auto').addEventListener('click', () => { setAuto(autoFps === 0 ? 60 : autoFps === 60 ? 30 : 0, perfLvl); saveAuto(); });
+  { let a = null; try { a = JSON.parse(localStorage.getItem('tree3d-auto')); } catch (err) {}
+    if (!a || a.length !== 2) a = [document.body.classList.contains('pc') ? 0 : 30, 0];
+    setAuto(a[0], a[1]); holdoff = 3; }
 
   // ---------- loop ----------
   // =====================================================================
@@ -2031,7 +2042,9 @@
     axeRig.position.copy(camera.position); axeRig.quaternion.copy(camera.quaternion);
     renderer.clear(); renderer.render(axeScene, camera);
   }
-  function frame() {
+  let drawnAt = 0;
+  function frame(now) {
+    if (autoFps === 30 && !ctrlOn && now) { if (now - drawnAt < 27) return; drawnAt = now; }      // draw every other screen refresh, so 30 is even instead of wobbling between 20 and 60
     if (linked() !== ctrlOn) {
       ctrlOn = !ctrlOn; document.body.classList.toggle('ctrl', ctrlOn);
       if (ctrlOn) { toggleBP(false); swingT = -1; if (document.exitPointerLock) document.exitPointerLock(); axeHemi.intensity = 0.8; axeSun.intensity = 1.3; }
@@ -2128,10 +2141,14 @@
     if (acc >= 0.5) {
       const fps = frames / acc;
       $('fps').textContent = Math.round(fps) + ' FPS' + (perfLvl ? ' (auto -' + perfLvl + ')' : '') + ' · ' + Math.max(0, Math.round(camera.position.y - EYE - H(camera.position.x, camera.position.z))) + ' m up';
-      if (autoPerf && holdoff <= 0) {
-        if (fps < 56) { goodWin = 0; if (perfLvl < 8) perfPending = perfLvl + 1; }
-        else if (fps >= 59 && perfLvl > 0 && ++goodWin >= 8) { goodWin = 0; perfPending = perfLvl - 1; holdoff = 1; }
-        else if (fps < 59) goodWin = 0;
+      if (autoFps && holdoff <= 0) {
+        if (fps < autoFps * 0.935) {
+          goodWin = 0; if (t - raisedAt < 8) goodNeed = Math.min(120, goodNeed * 2); raisedAt = -99;      // more detail was too much: wait longer before trying again
+          if (perfLvl < PERF_MAX) perfPending = perfLvl + (fps < autoFps * 0.6 ? 2 : 1);
+        }
+        else if (fps < autoFps * 0.983) goodWin = 0;
+        else if (perfLvl > 0 && ++goodWin >= goodNeed) { goodWin = 0; perfPending = perfLvl - 1; raisedAt = t; holdoff = 1; }
+        if (perfPending !== null) setTimeout(saveAuto, 100);
       }
       frames = 0; acc = 0;
     }
@@ -2591,7 +2608,7 @@
   // auto-pause when the tab is hidden; recover from a lost WebGL context
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) renderer.setAnimationLoop(null);
-    else { clock.getDelta(); renderer.setAnimationLoop(frame); }
+    else { clock.getDelta(); frames = acc = 0; holdoff = 2; renderer.setAnimationLoop(frame); }
   });
   renderer.domElement.addEventListener('webglcontextlost', e => { e.preventDefault(); renderer.setAnimationLoop(null); });
   renderer.domElement.addEventListener('webglcontextrestored', () => location.reload());
