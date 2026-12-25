@@ -2050,18 +2050,21 @@
     axeRig.position.copy(camera.position); axeRig.quaternion.copy(camera.quaternion);
     renderer.clear(); renderer.render(axeScene, camera);
   }
-  const WALK = 1.4, SPRINT = 5;              // metres per second, a person's pace (your eyes are 1.7 m up)
-  // Sprint: Y on the right Joy-Con, the SPRINT button, or Shift. A tap keeps you sprinting until you stop, tap again or run out of breath; holding it sprints while held.
-  let sprintOn = false, sprintAt = 0, sprintMix = 0, stamina = 100, winded = false, restT = 0;
+  const WALK = 5, SPRINT = 7.5;              // metres per second, times 0.6 when starving (your eyes are 1.7 m up)
+  // Sprint: Y on the right Joy-Con, the SPRINT button, or Shift. A tap keeps you sprinting until you stop, tap again or run out of breath; holding it sprints for as long as it is held.
+  let sprintOn = false, sprintHeld = false, sprintAt = 0, sprintMix = 0, sprintMoved = false, stamina = 100, winded = false, restT = 0, idleT = 9;
   function sprintPress() {
-    if (sprintOn) { sprintOn = false; sprintAt = 0; return; }
+    const now = performance.now(), was = sprintOn; sprintHeld = true;
     if (winded) { toast('Out of breath 😮‍💨 — rest a moment'); return; }
-    sprintOn = true; sprintAt = performance.now();
+    if (was && now - sprintAt < 700) return;                                             // a quick second press is not meant to stop it
+    sprintAt = now; sprintOn = !was; sprintMoved = false;
+    if (sprintOn && idleT > 0.4) toast('Sprint ready: now move 🏃');
   }
-  function sprintRelease() { if (sprintOn && performance.now() - sprintAt > 400) sprintOn = false; }
+  function sprintRelease() { if (sprintHeld && sprintOn && performance.now() - sprintAt > 700) sprintOn = false; sprintHeld = false; }
   function updateSprint(dt, mag) {
-    const moving = mag > 0.1; if (sprintOn && !moving && performance.now() - sprintAt > 1500) sprintOn = false;      // pressed just before setting off still counts
-    const go = moving && !winded && (sprintOn || !!keys.ShiftLeft || !!keys.ShiftRight);
+    const moving = mag > 0.1; idleT = moving ? 0 : idleT + dt; if (moving) sprintMoved = true;
+    if (sprintOn && !sprintHeld && idleT > 0.4 && (sprintMoved || performance.now() - sprintAt > 3000)) sprintOn = false;      // pressed just before setting off still counts
+    const go = moving && !winded && (sprintOn || sprintHeld || !!keys.ShiftLeft || !!keys.ShiftRight);
     if (go) { restT = 0; stamina = Math.max(0, stamina - dt * 100 / 8); if (stamina <= 0) { winded = true; sprintOn = false; toast('Out of breath 😮‍💨'); } }      // 8 seconds of sprint
     else { restT += dt; if (restT > 1) stamina = Math.min(100, stamina + dt * 100 / 12); if (stamina >= 25) winded = false; }                             // full again after 12
     sprintMix += ((go ? 1 : 0) - sprintMix) * Math.min(1, dt * 6);
@@ -2069,7 +2072,7 @@
   }
   { const el = $('spr');
     el.addEventListener('pointerdown', e => { e.preventDefault(); el.setPointerCapture(e.pointerId); audioInit(); sprintPress(); });
-    ['pointerup', 'pointercancel'].forEach(ev => el.addEventListener(ev, sprintRelease)); }
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(ev => el.addEventListener(ev, sprintRelease)); }
   let drawnAt = 0;
   function frame(now) {
     if (autoFps === 30 && !ctrlOn && now) { if (now - drawnAt < 27) return; drawnAt = now; }      // draw every other screen refresh, so 30 is even instead of wobbling between 20 and 60
@@ -2292,25 +2295,45 @@
     // The Joy-Con's own sensor axes (Linux hid-nintendo.c): X towards the triggers, Y to the left, Z out of the buttons, and on the right Joy-Con Y and Z are negated. Gyroscope and
     // accelerometer share them, and at rest gravity reads +1 g upwards. The axe is the Joy-Con: handle along X, buttons on the side facing you, so nothing has to be calibrated.
     const toGame = v => jdev && jdev.productId === 0x2007 ? new THREE.Vector3(v[1], v[0], -v[2]) : new THREE.Vector3(-v[1], v[0], v[2]);
-    let jdev = null, jcount = 0, jbias = [0, 0, 0], jbacc = [0, 0, 0], jbn = 0, jlast = 0, jrecenter = 0, active = false;
+    let jdev = null, jcount = 0, jbias = [0, 0, 0], jbn = 0, jlast = 0, jrecenter = 0, jwaited = 0, active = false;
     const jq = new THREE.Quaternion(), jdq = new THREE.Quaternion(), _jv = new THREE.Vector3(), _jm = new THREE.Vector3();
     const jwait = ms => new Promise(r => setTimeout(r, ms));
     const jsend = (sub, args) => jdev.sendReport(0x01, new Uint8Array([jcount++ & 0x0f, ...RUMBLE_OFF, sub, ...args]));
     const setActive = v => { active = v; if (isAxe) { window.jcActive = v; if (!v) netSend({ off: 1 }); } };
     const UP = new THREE.Vector3(0, 1, 0);
-    function jcLevel(a, ahead) {                                                       // put the axe at the Joy-Con's real tip and lean, from gravity. The turn stays what the gyroscope followed, unless it is set straight ahead
-      if (ahead) jq.setFromUnitVectors(toGame(a).normalize(), UP);
-      else { _jm.copy(toGame(a)).normalize().applyQuaternion(jq); jq.premultiply(jtq.setFromUnitVectors(_jm, UP)).normalize(); }
+    // Tip and lean always come from gravity. The turn can't: the gyroscope only follows it, and that slowly goes off with every swing. jsure is how far off the turn may be by now, in degrees.
+    // Recentering therefore pulls the turn towards 'buttons facing you' by as much as the gyroscope can't be trusted, and leaves a turn it is sure of alone.
+    let jg = null, jsure = 60, jsw = null, jodd = 0, jease = 0, zrAt = 0, lastMatch = -1e9, swings = []; const lastPose = new THREE.Quaternion();
+    const jtq = new THREE.Quaternion(), DEG = 180 / Math.PI;
+    function turnOff() {                                                                 // how far the axe is turned away from 'buttons facing you', in degrees. Tip and lean don't come into it
+      _jm.copy(UP).applyQuaternion(jdq.copy(jq).conjugate()); if (_jm.y < -0.4) return 0;  // nearly upside down says nothing about the turn
+      jtq.setFromUnitVectors(_jm, UP).multiply(jdq); const off = 2 * Math.atan2(jtq.y, jtq.w) * DEG; return off - 360 * Math.round(off / 360);
+    }
+    function jcLevel(ahead) {
+      _jm.copy(jg).normalize().applyQuaternion(jq); jq.premultiply(jtq.setFromUnitVectors(_jm, UP)).normalize();
+      const off = turnOff(), k = ahead || jsure > 30 ? 1 : Math.abs(off) > 45 && jsure < 20 ? 0 : jsure * jsure / (jsure * jsure + 400);
+      jq.premultiply(jtq.setFromAxisAngle(UP, off * k / DEG)).normalize(); jsure = k === 1 ? 10 : jsure * Math.sqrt(1 - k);
       window.jcQ.copy(jq);
     }
-    let jlp = null, jsw = null, jease = 0, zrAt = 0;
-    const jtq = new THREE.Quaternion();
-    if (isAxe) window.jcRecenterAxe = ahead => {                                       // ZR or a click: match the Joy-Con. Kept pressed: also call where it points now 'straight ahead'
+    if (isAxe) window.jcRecenterAxe = ahead => {                                       // ZR or a click: match the Joy-Con. Kept pressed, or pressed again right away without moving: also call where it points now 'straight ahead'
       if (!active) { toast('Connect the axe Joy-Con first'); return; }
-      jrecenter = ahead ? 2 : 1; toast(ahead ? 'Axe set straight ahead' : 'Axe matched to your Joy-Con  (keep pressed: straight ahead)');
+      const now = performance.now(); if (now - lastMatch < 2000 && jq.angleTo(lastPose) < 0.35) ahead = true; lastMatch = ahead ? -1e9 : now; lastPose.copy(jq);
+      jrecenter = ahead ? 2 : 1; jwaited = 0; toast(ahead ? 'Axe set straight ahead' : 'Axe matched to your Joy-Con  (press again: straight ahead)');
     };
+    // Every Joy-Con is measured in the factory (or by its owner on a Switch) and remembers how strong its own sensors read. Same places and sums as Linux's hid-nintendo.c.
+    let aScale = [ACC_G, ACC_G, ACC_G], gScale = [GYRO_DPS, GYRO_DPS, GYRO_DPS], gZero = null, calUser = false;
+    function jcCalibration(d) {
+      if (d.byteLength < 43 || d.getUint8(13) !== 0x10) return;
+      const at = d.getUint32(14, true), user = at === 0x8026; if (!user && (at !== 0x6020 || calUser)) return;
+      if (user && (d.byteLength < 45 || d.getUint8(19) !== 0xB2 || d.getUint8(20) !== 0xA1)) return;
+      const v = i => d.getInt16((user ? 21 : 19) + i * 2, true), A = [], G = [], Z = [];
+      for (let i = 0; i < 3; i++) { A[i] = 4 / (v(3 + i) - v(i)); G[i] = 936 / (v(9 + i) - v(6 + i)); Z[i] = v(6 + i) * G[i]; }
+      if (A.some(x => !(Math.abs(x / ACC_G - 1) < 0.15)) || G.some(x => !(Math.abs(x / GYRO_DPS - 1) < 0.15)) || Z.some(x => Math.abs(x) > STILL)) return;      // not believable: keep the usual values
+      aScale = A; gScale = G; gZero = Z; calUser = user;
+    }
     // camera Joy-Con: its analog stick turns the view (12-bit values packed into 3 bytes; right stick at offset 8, left at 5 once the report ID is dropped)
     let sCx = 0, sCy = 0, sN = 0, sT = 0;
+    let jtick = 0, jstep = 0, jsteps = {}, jlo = [1e9, 1e9, 1e9], jhi = [-1e9, -1e9, -1e9];
     function camStick(e) {
       const off = jdev && jdev.productId === 0x2006 ? 5 : 8, d0 = e.data.getUint8(off), d1 = e.data.getUint8(off + 1), d2 = e.data.getUint8(off + 2);
       const x = d0 | ((d1 & 0x0f) << 8), y = (d1 >> 4) | (d2 << 4);
@@ -2334,13 +2357,14 @@
       const key = nx + ',' + ny, now = performance.now(); if (key !== mSent || now - mAt > 200) { mSent = key; mAt = now; netSend({ mv: [nx, ny], n: ++netSeq }); }
     }
     function onJoy(e) {
+      if (e.reportId === 0x21 && isAxe) jcCalibration(e.data);
       if (e.reportId !== 0x30) return;
       const isLeft = jdev && jdev.productId === 0x2006;
       const btn = e.data.getUint8(isLeft ? 4 : 2), was = (jdev && jdev.prevBtn) || 0, pressed = btn & ~was; if (jdev) jdev.prevBtn = btn;
       if (isLeft) { if (pressed & 0x40) stepSlot(-1); }                                  // left Joy-Con: L = previous hotbar slot
       else {                                                                             // right Joy-Con: Y = 0x01, A = 0x08, B = 0x04, X = 0x02, R = 0x40, ZR = 0x80
         if (btn & 0x08) joyJump(pressed & 0x08); else if (was & 0x08) { padJump = 0; netSend({ j: 0, n: ++netSeq }); }
-        if (pressed & 0x01) joySprint(true); else if (was & ~btn & 0x01) joySprint(false);
+        if (btn & 0x01) joySprint(true, pressed & 0x01); else if (was & 0x01) joySprint(false);
         if (pressed & 0x04) { actLatch = true; netSend({ b: 'act' }); }
         if (pressed & 0x02) { toggleBP(); netSend({ b: 'bp' }); }
         if (pressed & 0x40) stepSlot(1);
@@ -2352,41 +2376,55 @@
       if (role === 'move') { if (!isLeft) jb.textContent = '🎮 Pick the LEFT Joy-Con'; return; }
       if (!isAxe) { camStick(e); return; }
       let peak = 0, accPeak = 0;
+      const tick = e.data.getUint8(0), step = (tick - jtick) & 255; jtick = tick;        // the Joy-Con numbers its reports, so ones lost over Bluetooth can be told
+      if (jbn < 90 && step > 0 && step < 9) jsteps[step] = (jsteps[step] || 0) + 1;
+      const lost = jstep && step > jstep * 1.5 ? Math.min(12, Math.round(step / jstep) - 1) : 0;
       for (let k = 0; k < 3; k++) {                                                    // each report holds 3 motion samples, 5 ms apart
-        const o = 12 + k * 12;
-        const a = [e.data.getInt16(o, true) * ACC_G, e.data.getInt16(o + 2, true) * ACC_G, e.data.getInt16(o + 4, true) * ACC_G];
-        const g = [e.data.getInt16(o + 6, true) * GYRO_DPS, e.data.getInt16(o + 8, true) * GYRO_DPS, e.data.getInt16(o + 10, true) * GYRO_DPS];
-        if (jbn < 90 && a[0] === 0 && a[1] === 0 && a[2] === 0) continue;          // empty readings before the motion sensor switches on would skew the zero point
-        if (jbn < 90) { for (let i = 0; i < 3; i++) { jbias[i] += g[i]; jbacc[i] += a[i]; } jbn += 1 / 3; if (jbn >= 90) {
-          jbias = jbias.map(v => v / 270); jbacc = jbacc.map(v => v / 270);
-          if (jbias.some(v => Math.abs(v) > STILL)) jbias = [0, 0, 0];                 // it was being moved: the real zero error is small and is measured again below
-          jcLevel(jbacc, true); setActive(true); jb.textContent = '🎮 Axe: swing to chop'; toast(label + ' ready: the axe follows it 🪓'); } continue; }
-        jlp = jlp ? jlp.map((v, i) => v + (a[i] - v) * 0.08) : a.slice();      // smoothed gravity (for recentering, and a steadier reference)
-        const gd = [g[0] - jbias[0], g[1] - jbias[1], g[2] - jbias[2]], rate = Math.hypot(gd[0], gd[1], gd[2]);
-        const w = toGame(rate < 1.5 ? [0, 0, 0] : gd).multiplyScalar(Math.PI / 180);                              // angular velocity in game axes (rad/s)
-        peak = Math.max(peak, rate); accPeak = Math.max(accPeak, Math.hypot(a[0], a[1], a[2]));
-        if (jrecenter) { jcLevel(jlp, jrecenter === 2); jrecenter = 0; jease = 80; }       // now, and then settle as the hand comes to rest
-        // drift fix that never moves the axe: if the raw gyro holds steady for half a second, that reading IS its zero error
+        const o = 12 + k * 12, ra = [0, 2, 4].map(i => e.data.getInt16(o + i, true)), rg = [6, 8, 10].map(i => e.data.getInt16(o + i, true));
+        if (jbn < 90 && !ra[0] && !ra[1] && !ra[2]) continue;                        // empty readings before the motion sensor switches on
+        const a = ra.map((v, i) => v * aScale[i]), g = rg.map((v, i) => v * gScale[i]);
+        if (jbn < 90) {
+          jg = jg ? jg.lerp(toGame(a), 0.08) : toGame(a);
+          for (let i = 0; i < 3; i++) { jbias[i] += g[i]; jlo[i] = Math.min(jlo[i], g[i]); jhi[i] = Math.max(jhi[i], g[i]); } jbn += 1 / 3;
+          if (jbn >= 90) {
+            jbias = jbias.map(v => v / 270);
+            if ([0, 1, 2].some(i => jhi[i] - jlo[i] > 8 || Math.abs(jbias[i]) > STILL)) { jbias = gZero ? gZero.slice() : [0, 0, 0]; jodd = gZero ? 0 : 4; }      // it was being moved: start from the factory's zero, or take the first one measured below
+            jstep = +Object.keys(jsteps).sort((x, y) => jsteps[y] - jsteps[x])[0] || 0;
+            jq.set(0, 0, 0, 1); jsure = 60; jcLevel(true); jsure = 60; setActive(true); jb.textContent = '🎮 Axe: swing to chop'; toast(label + ' ready: the axe follows it 🪓');
+          }
+          continue;
+        }
+        const gd = g.map((v, i) => v - jbias[i]), rate = Math.hypot(gd[0], gd[1], gd[2]), am = Math.hypot(a[0], a[1], a[2]);
+        const w = toGame(rate < 1 ? [0, 0, 0] : gd).multiplyScalar(1 / DEG);                                      // angular velocity in game axes (rad/s)
+        peak = Math.max(peak, rate); accPeak = Math.max(accPeak, am);
+        // drift fix that never moves the axe: a gyro that holds steady for half a second shows its own zero error. A slow, even turn of the hand looks almost the same, so a big change has to last
         const sw = jsw || (jsw = { n: 0, lo: g.slice(), hi: g.slice(), sum: [0, 0, 0] });
         for (let i = 0; i < 3; i++) { sw.lo[i] = Math.min(sw.lo[i], g[i]); sw.hi[i] = Math.max(sw.hi[i], g[i]); sw.sum[i] += g[i]; }
-        if ([0, 1, 2].some(i => sw.hi[i] - sw.lo[i] > 8)) jsw = null;
-        else if (++sw.n >= 100) { const mean = sw.sum.map(v => v / sw.n); if (mean.every(v => Math.abs(v) < STILL)) jbias = mean; jsw = null; }
-        if (rate < 3) w.set(0, 0, 0);
-        const am = Math.hypot(a[0], a[1], a[2]), dt = 0.005, ang = w.length() * dt;
-        if (ang > 1e-9) { jdq.setFromAxisAngle(_jv.copy(w).normalize(), ang); jq.multiply(jdq).normalize(); }
-        // gravity keeps the tip and lean true: quickly after a fast swing or a recenter, gently the rest of the time. The turn is never touched
+        if ([0, 1, 2].some(i => sw.hi[i] - sw.lo[i] > 5)) jsw = null;
+        else if (++sw.n >= 100) {
+          const mean = sw.sum.map(v => v / sw.n); jsw = null;
+          if (mean.every(v => Math.abs(v) < STILL)) { if (mean.every((v, i) => Math.abs(v - jbias[i]) < 1.5)) { jbias = jbias.map((v, i) => v + (mean[i] - v) * 0.5); jodd = 0; } else if (++jodd >= 5) { jbias = mean; jodd = 0; } }
+        }
+        const dt = 0.005 * (k === 0 ? 1 + 3 * lost : 1), ang = w.length() * dt;          // a lost report: assume it kept turning like this
+        if (ang > 1e-9) { jdq.setFromAxisAngle(_jv.copy(w).normalize(), ang); jq.multiply(jdq).normalize(); jg.applyQuaternion(jdq.conjugate()); }
+        jg.lerp(toGame(a), 0.08);                                                       // smoothed gravity, turned along with the Joy-Con so it doesn't trail behind the hand
+        jsure = Math.min(60, jsure + ang * DEG * 0.01 + 0.0003 + (rg.some(v => Math.abs(v) > 32000) ? 1 : 0) + (k === 0 ? lost * rate * 0.002 : 0));
+        const near = Math.abs(am - 1), calm = rate < 80 && near < 0.12;
+        if (jrecenter && (calm || ++jwaited > 160)) { jcLevel(jrecenter === 2); jrecenter = 0; jease = 80; }       // wait for a calm moment (0.8 s at most): a hand that shakes or swings hides which way is down
+        // gravity keeps the tip and lean true: quickly after a fast swing or a recenter, or when they are clearly off, gently the rest of the time. The turn is never touched
         if (rate > 250) jease = 80;
-        const near = Math.abs(am - 1), gain = jease > 0 && rate < 80 && near < 0.15 ? 0.06 : rate < 60 && near < 0.06 ? 0.006 : 0;
-        if (gain) {
-          _jm.copy(toGame(a)).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);
-          jdq.set(0, 0, 0, 1).slerp(jtq, gain); jq.premultiply(jdq).normalize(); if (jease > 0) jease--;
+        // swinging a lot (two swings within 5 s): keep recentering the turn as well, bit by bit, so it never jumps and never tips the axe upright
+        if (swings.length > 1 && performance.now() - swings[0] < 5000) { jq.premultiply(jtq.setFromAxisAngle(UP, turnOff() * 0.006 / DEG)).normalize(); jsure = Math.max(10, jsure - 0.05); }
+        if (calm || (jease > 0 && rate < 150 && near < 0.2)) {
+          _jm.copy(jg).normalize().applyQuaternion(jq); jtq.setFromUnitVectors(_jm, UP);
+          jdq.set(0, 0, 0, 1).slerp(jtq, jease > 0 ? (calm ? 0.06 : 0.03) : 0.004 + 0.03 * Math.min(1, _jm.angleTo(UP) * DEG / 20)); jq.premultiply(jdq).normalize(); if (jease > 0) jease--;
         }
       }
       if (!active) return;
       window.jcQ.copy(jq);
       netAxe(window.jcQ);
       const now = performance.now();
-      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; atkLatch = true; netSend({ b: 'atk' }); }
+      if ((peak > SWING_DPS || accPeak > SWING_G) && now - jlast > 650) { jlast = now; swings = [...swings.slice(-1), now]; atkLatch = true; netSend({ b: 'atk' }); }
     }
     let holdT = 0;
     ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => jb.addEventListener(ev, () => clearTimeout(holdT)));
@@ -2399,7 +2437,8 @@
       try {
         const ds = await navigator.hid.requestDevice({ filters: [{ vendorId: 0x057e }] }); if (!ds.length) return;
         jdev = ds[0]; if (isAxe) window.jcPose = true; if (!jdev.opened) await jdev.open();
-        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jbacc = [0, 0, 0]; jb.textContent = isAxe ? '🎮 Connecting...' : '🎮 Leave the stick alone...';
+        jdev.addEventListener('inputreport', onJoy); mN = 0; mCx = mCy = 0; mExt = [1000, 1000, 1000, 1000]; sN = 0; sCx = sCy = 0; jbn = 0; jbias = [0, 0, 0]; jg = jsw = null; jodd = 0; jstep = 0; jsteps = {}; jlo = [1e9, 1e9, 1e9]; jhi = [-1e9, -1e9, -1e9]; aScale = [ACC_G, ACC_G, ACC_G]; gScale = [GYRO_DPS, GYRO_DPS, GYRO_DPS]; gZero = null; calUser = false; jb.textContent = isAxe ? '🎮 Connecting...' : '🎮 Leave the stick alone...';
+        if (isAxe) for (const [lo, hi, len] of [[0x20, 0x60, 24], [0x26, 0x80, 26]]) { await jsend(0x10, [lo, hi, 0, 0, len]); await jwait(80); }      // ask for its own sensor measurements (reading only)
         await jsend(0x03, [0x30]); await jwait(120); await jsend(0x40, [0x01]); await jwait(120); await jsend(0x03, [0x30]);
       } catch (err) { if (isAxe) window.jcPose = false; jdev = null; jb.textContent = label; toast(label + ': ' + err.message); }
     });
@@ -2431,10 +2470,16 @@
   fullAsk.addEventListener('click', e => { e.stopPropagation(); askFull(false); enterFull().catch(() => {}); });
   $('fullX').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); });
   $('fullX').addEventListener('click', e => { e.stopPropagation(); phoneFull(false); });
+  // Both screens must run the same version of this file, or new buttons do nothing on the other one. The version is a checksum of the game's own code.
+  const VERSION = Array.from(document.scripts).reduce((h, sc) => { for (let i = 0; i < sc.text.length; i++) h = Math.imul(h ^ sc.text.charCodeAt(i), 16777619); return h; }, 2166136261) >>> 0 || 1;
+  const OUTDATED = '⚠️ The computer and phone have different versions. Refresh both, then link again';
   let jumpId = 0, jumpAt = 0;
-  function joySprint(down) {                                                           // Y pressed or let go; said three times in case the link drops a packet, and acted on once
-    if (!linked()) { if (down) sprintPress(); else sprintRelease(); return; }
-    const m = { spr: down ? 1 : 0, n: ++netSeq }; [0, 60, 150].forEach(ms => setTimeout(() => netSend(m), ms));
+  let sprId = 0, sprAt = 0;
+  function joySprint(down, isNew) {                                                    // like the jump: while Y is down keep saying so, with a number per press, so a lost packet can't lose the sprint or leave it stuck
+    if (!linked()) { if (isNew) sprintPress(); else if (!down) sprintRelease(); return; }
+    const now = performance.now(); if (isNew) sprId++; else if (down && now - sprAt < 80) return;
+    sprAt = now; const say = () => netSend({ spr: sprId, down: down ? 1 : 0, n: ++netSeq });
+    say(); if (!down) { const id = sprId; [60, 150].forEach(ms => setTimeout(() => { if (id === sprId) say(); }, ms)); }
   }
   function joyJump(isNew) {                                                            // A is down: keep saying so, with a number per press, so a lost packet can't lose the jump or leave it stuck
     const now = performance.now(); padJump = now + 100;
@@ -2475,13 +2520,19 @@
     netPeer = new window.Peer('tree3d-' + code);
     netPeer.on('open', () => { b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 On your phone, tap Receive and type ' + code); });
     netPeer.on('connection', c => {
-      c.on('open', () => { netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; ctrlSay("📱 You're playing on your phone"); toast('Phone linked 📱'); });
+      let verOk = false;
+      c.on('open', () => {
+        netConn = c; netLastQ = ''; b.textContent = '📡 Phone linked (click to stop)'; ctrlSay("📱 You're playing on your phone"); toast('Phone linked 📱');
+        [100, 800, 2000].forEach(ms => setTimeout(() => { if (netConn === c && !verOk) netSend({ ver: VERSION }); }, ms));
+        setTimeout(() => { if (netConn === c && !verOk) ctrlSay(OUTDATED); }, 4000);
+      });
+      c.on('data', m => { if (m && m.ver) { verOk = true; if (m.ver !== VERSION) ctrlSay(OUTDATED); } });
       c.on('close', () => { if (netConn === c) { netConn = null; b.textContent = '📡 Code: ' + code + ' (click to stop)'; ctrlSay('📱 Phone disconnected. Tap Receive on it and type ' + code); toast('Phone disconnected'); } });
     });
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
   async function netJoin(b) {                                                          // on the phone: type the code, then the axe follows the computer's Joy-Con
-    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; sprintOn = false; phoneFull(false); };   // never leave the touch controls hidden without a link
+    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; sprintOn = sprintHeld = false; phoneFull(false); };   // never leave the touch controls hidden without a link
     if (netPeer) { netDrop(b, '📱 Receive from computer', 'Phone link off'); off(); return; }
     const code = (window.prompt('Code shown on the computer') || '').trim().toUpperCase(); if (!code) return;
     b.textContent = '📱 Connecting...';
@@ -2490,15 +2541,21 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0, lastCam = 0, lastSpr = 0;   // unordered, so a late packet never holds up newer ones
-      c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0, lastCam = 0, lastSpr = 0, lastSprint = 0, sprTimer = 0, verTimer = 0;   // unordered, so a late packet never holds up newer ones
+      c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); verTimer = setTimeout(() => toast(OUTDATED), 4000); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
         else if (m.look) { yaw += m.look[0]; pitch = Math.max(-1.45, Math.min(1.45, pitch + m.look[1])); }
         else if (m.cam) { if (m.n > lastCam) { lastCam = m.n; const L = window.jcLook; L.x = m.cam[0]; L.y = m.cam[1]; L.until = performance.now() + 250; } }
         else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
         else if ('j' in m) { if (m.n > lastJ) { lastJ = m.n; if (m.j && m.j !== lastJump) { lastJump = m.j; jumpLatch = true; } padJump = m.j ? performance.now() + 250 : 0; } }
-        else if ('spr' in m) { if (m.n > lastSpr) { lastSpr = m.n; if (m.spr) sprintPress(); else sprintRelease(); } }
+        else if ('spr' in m) {
+          if (m.n > lastSpr) {
+            lastSpr = m.n; if (m.spr !== lastSprint) { lastSprint = m.spr; sprintPress(); }
+            clearTimeout(sprTimer); if (m.down) sprTimer = setTimeout(sprintRelease, 600); else sprintRelease();
+          }
+        }
+        else if (m.ver) { clearTimeout(verTimer); c.send({ ver: VERSION }); if (m.ver !== VERSION) toast(OUTDATED); }
         else if (m.full) { if (m.n > lastFull) { lastFull = m.n; phoneFull(!fullOn); } }
         else if (m.s) selectSlot(((selected + m.s) % 9 + 9) % 9);
         else if (m.off) window.jcActive = false;
