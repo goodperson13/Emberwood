@@ -320,11 +320,11 @@
   });
   const dummy = new THREE.Object3D();
   const CELL = 12;
-  const grassCells = [];
+  const grassCells = []; let grassFresh = false;
   let grassGeo = null;
   function fillGrass(n, R, seg) {
     for (const c of grassCells) { scene.remove(c.mesh); if (c.mesh.dispose) c.mesh.dispose(); }
-    grassCells.length = 0;
+    grassCells.length = 0; grassFresh = true;
     if (grassGeo) grassGeo.dispose();
     grassGeo = makeBlade(seg);
     const r = rng(1234), mats = new Float32Array(n * 16), cellOf = new Int32Array(n), N = Math.ceil(R * 2 / CELL) + 1;
@@ -363,6 +363,7 @@
     camera.updateMatrixWorld(); camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
     _fr.setFromProjectionMatrix(_pm.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse));
     const cp = camera.position;
+    if (grassFresh) { grassFresh = false; for (const c of grassCells) { c.mesh.visible = true; c.mesh.count = 1; } return; }   // first frame: send all the grass to the graphics chip now, not patch by patch during the first turn
     for (let k = 0; k < grassCells.length; k++) {
       const c = grassCells[k];
       _sp.center.set(c.cx, 1.5, c.cz); _sp.radius = c.rad;
@@ -1765,7 +1766,7 @@
     sun.intensity = 2.1 * se; sun.color.setRGB(1, 0.54 + 0.42 * sstep(0, 0.5, e), 0.29 + 0.45 * sstep(0, 0.5, e));
     sun.position.copy(SUN_DIR).multiplyScalar(60);
     fill.intensity = 0.08 + 0.34 * night; fill.color.setRGB(0.5 + 0.2 * d, 0.62 + 0.15 * d, 1.0); fill.position.set(-SUN_DIR.x * 30, 20, -SUN_DIR.z * 30);
-    if (e > 0.02 && t - lastShadowT > 1.0) { lastShadowT = t; renderer.shadowMap.needsUpdate = true; }
+    if (e > 0.02 && t - lastShadowT > (t - turnedAt < 0.3 ? 4 : 1)) { lastShadowT = t; renderer.shadowMap.needsUpdate = true; }      // redrawing the shadows costs a frame, so mostly not in the middle of a turn
     grassMat.uniforms.uLight.value.set(0.08 + 0.92 * d + dusk * 0.18, 0.11 + 0.89 * d + dusk * 0.06, 0.22 + 0.78 * d - dusk * 0.06);
     stars.material.opacity = Math.max(0, Math.min(1, (night - 0.35) * 1.8)); stars.rotation.z = th * 0.5;
     moon.visible = false;                                                                  // the moon is drawn in the sky shader now
@@ -2014,6 +2015,12 @@
   let frames = 0, acc = 0;
   // Sending to a phone, this computer is only the controller: the game here stands still (hunger, day and night, fires, walking, chopping) and just the axe is drawn, following the Joy-Con.
   let ctrlOn = false;
+  function turnView(dt) {                                                              // camera stick: held = keep turning. Stops by itself if nothing is heard for a quarter of a second
+    const L = window.jcLook; if ((!L.x && !L.y) || performance.now() > L.until) return;
+    const boost = 0.4 + 0.6 * Math.hypot(L.x, L.y);
+    yaw -= L.x * 3.0 * dt * boost; pitch = Math.max(-1.45, Math.min(1.45, pitch + L.y * 2.0 * dt * boost));
+  }
+  let seenYaw = 0, seenPitch = 0, turnedAt = -9;
   const linked = () => netHosting;                                                         // from "Send to phone" until it is stopped, so also while waiting for the phone or after it drops out
   function controllerFrame(dt) {
     jumpLatch = actLatch = atkLatch = atkHeld = false;                                   // presses belong to the phone
@@ -2032,6 +2039,8 @@
     if (ctrlOn) { controllerFrame(Math.min(clock.getDelta(), 0.1)); return; }
     if (perfPending !== null) { setPerf(perfPending); perfPending = null; }   // resize + draw in the same task: no blank frame
     const raw = clock.getDelta(), dt = Math.min(raw, 0.1), t = clock.elapsedTime;
+    turnView(dt);
+    if (yaw !== seenYaw || pitch !== seenPitch) { seenYaw = yaw; seenPitch = pitch; turnedAt = t; }
 
     // movement
     let mx = jv.x + window.jcMove.x, my = jv.y + window.jcMove.y;
@@ -2227,7 +2236,7 @@
   // =====================================================================
   //  JOY-CON (desktop Chrome/Edge, WebHID): one controller swings the axe, another one turns the camera
   // =====================================================================
-  window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
+  window.jcActive = false; window.jcPose = false; window.jcMove = { x: 0, y: 0 }; window.jcLook = { x: 0, y: 0, until: 0 }; window.jcQ = new THREE.Quaternion();                  // read by the axe each frame
   function createJoy(role, label) {
     const isAxe = role === 'axe', MATKEY = 'tree3d-jcmat-' + role;
     const jb = document.createElement('div'); jb.textContent = label;
@@ -2313,12 +2322,11 @@
       const off = jdev && jdev.productId === 0x2006 ? 5 : 8, d0 = e.data.getUint8(off), d1 = e.data.getUint8(off + 1), d2 = e.data.getUint8(off + 2);
       const x = d0 | ((d1 & 0x0f) << 8), y = (d1 >> 4) | (d2 << 4);
       if (sN < 30) { sCx += x; sCy += y; sN++; if (sN === 30) { sCx /= 30; sCy /= 30; setActive(true); sT = performance.now(); jb.textContent = '🎮 Camera: stick to look'; toast('Camera Joy-Con ready — use its stick to look around 👀'); } return; }
-      const now = performance.now(), dt = Math.min(0.05, (now - sT) / 1000); sT = now;
-      let nx = (x - sCx) / 1400, ny = (y - sCy) / 1400; const m = Math.hypot(nx, ny);
-      if (m < 0.14) return; const k = Math.min(1, (m - 0.14) / 0.86) / m; nx *= k; ny *= k;      // dead zone, then 0..1
-      const boost = 0.4 + 0.6 * Math.hypot(nx, ny), dYaw = -nx * 3.0 * dt * boost, dPitch = ny * 2.0 * dt * boost;
-      if (!linked()) { yaw += dYaw; pitch = Math.max(-1.45, Math.min(1.45, pitch + dPitch)); }
-      netSend({ look: [Math.round(dYaw * 1e4) / 1e4, Math.round(dPitch * 1e4) / 1e4] });    // the phone turns by the same amount
+      const now = performance.now(); let nx = (x - sCx) / 1400, ny = (y - sCy) / 1400; const m = Math.hypot(nx, ny), k = m < 0.14 ? 0 : Math.min(1, (m - 0.14) / 0.86) / m;
+      nx = Math.round(nx * k * 100) / 100; ny = Math.round(ny * k * 100) / 100;                  // dead zone, then 0..1
+      // pass on where the stick is, not how far to turn: whichever screen shows the game turns a little on every frame, so late or lost messages don't make it jerk
+      const L = window.jcLook, moved = nx !== L.x || ny !== L.y; L.x = nx; L.y = ny; L.until = now + 250;
+      if (moved || (now - sT > 60 && (nx || ny || now - sT > 200))) { sT = now; netSend({ cam: [nx, ny], n: ++netSeq }); }
     }
     let mN = 0, mCx = 0, mCy = 0, mSent = '', mAt = 0, mExt = [1000, 1000, 1000, 1000];   // how far the stick reaches right / left / up / down
     function moveStick(e) {                                                              // left stick: offset 5, centred on the first 30 readings
@@ -2407,7 +2415,7 @@
         await jsend(0x03, [0x30]); await jwait(120); await jsend(0x40, [0x01]); await jwait(120); await jsend(0x03, [0x30]);
       } catch (err) { if (isAxe) window.jcPose = false; jdev = null; jb.textContent = label; toast(label + ': ' + err.message); }
     });
-    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; netSend({ mv: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
+    navigator.hid.addEventListener('disconnect', ev => { if (ev.device === jdev) { jdev = null; setActive(false); if (isAxe) window.jcPose = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; netSend({ mv: [0, 0], n: ++netSeq }); netSend({ cam: [0, 0], n: ++netSeq }); jb.textContent = label; toast('Joy-Con disconnected'); } });
   }
   if ('hid' in navigator) { createJoy('axe', '🎮 Axe Joy-Con'); createJoy('cam', '🎮 Camera Joy-Con (stick)'); createJoy('move', '🎮 Move Joy-Con (left)'); }
 
@@ -2481,7 +2489,7 @@
     netPeer.on('error', err => netDrop(b, '📡 Send to phone', 'Phone link: ' + err.type));
   }
   async function netJoin(b) {                                                          // on the phone: type the code, then the axe follows the computer's Joy-Con
-    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; phoneFull(false); };   // never leave the touch controls hidden without a link
+    const off = () => { window.jcActive = false; window.jcMove.x = window.jcMove.y = 0; window.jcLook.until = 0; phoneFull(false); };   // never leave the touch controls hidden without a link
     if (netPeer) { netDrop(b, '📱 Receive from computer', 'Phone link off'); off(); return; }
     const code = (window.prompt('Code shown on the computer') || '').trim().toUpperCase(); if (!code) return;
     b.textContent = '📱 Connecting...';
@@ -2490,11 +2498,12 @@
     const fail = why => { off(); netDrop(b, '📱 Receive from computer', why); };
     netPeer.on('error', err => fail(err.type === 'peer-unavailable' ? 'No computer found with that code' : 'Phone link: ' + err.type));
     netPeer.on('open', () => {
-      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0;   // unordered, so a late packet never holds up newer ones
+      const c = netPeer.connect('tree3d-' + code, { reliable: false }); let last = 0, lastMv = 0, lastFull = 0, lastJ = 0, lastJump = 0, lastCam = 0;   // unordered, so a late packet never holds up newer ones
       c.on('open', () => { b.textContent = '📱 Linked (tap to stop)'; toast('Linked! Swing the Joy-Con 🪓'); });
       c.on('data', m => {
         if (m.q) { if (m.n > last) { last = m.n; window.jcQ.set(m.q[0], m.q[1], m.q[2], m.q[3]).normalize(); window.jcActive = true; } }
         else if (m.look) { yaw += m.look[0]; pitch = Math.max(-1.45, Math.min(1.45, pitch + m.look[1])); }
+        else if (m.cam) { if (m.n > lastCam) { lastCam = m.n; const L = window.jcLook; L.x = m.cam[0]; L.y = m.cam[1]; L.until = performance.now() + 250; } }
         else if (m.mv) { if (m.n > lastMv) { lastMv = m.n; window.jcMove.x = m.mv[0]; window.jcMove.y = m.mv[1]; } }
         else if ('j' in m) { if (m.n > lastJ) { lastJ = m.n; if (m.j && m.j !== lastJump) { lastJump = m.j; jumpLatch = true; } padJump = m.j ? performance.now() + 250 : 0; } }
         else if (m.full) { if (m.n > lastFull) { lastFull = m.n; phoneFull(!fullOn); } }
